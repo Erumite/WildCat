@@ -261,6 +261,14 @@ local function SafeNumber(val, default)
     return val
 end
 
+local function IsSafeString(val)
+    if type(val) ~= "string" then return false end
+    if issecretvalue and issecretvalue(val) then return false end
+    if canaccessvalue and not canaccessvalue(val) then return false end
+    local ok = pcall(function() return string.len(val) end)
+    return ok
+end
+
 local function IsSafeTable(tbl)
     if type(tbl) ~= "table" then return false end
     if issecrettable and issecrettable(tbl) then return false end
@@ -268,6 +276,24 @@ local function IsSafeTable(tbl)
     if canaccessvalue and not canaccessvalue(tbl) then return false end
     local ok = pcall(function() local _ = next(tbl) end)
     return ok
+end
+
+local function IsSafeTableKey(key)
+    if key == nil then return false end
+    if issecretvalue and issecretvalue(key) then return false end
+    if canaccessvalue and not canaccessvalue(key) then return false end
+    local ok = pcall(function() local _ = ({})[key] end)
+    return ok
+end
+
+local function GetTargetKey()
+    if not UnitExists("target") then return nil end
+    local guid = UnitGUID("target")
+    if guid and IsSafeTableKey(guid) then
+        return guid
+    end
+    -- Fallback for instances or combat where Blizzard hides target GUIDs as secret values
+    return "target"
 end
 
 -- Known abilities and their base cooldowns for instant, taint-proof event tracking
@@ -547,17 +573,17 @@ function WildCat:FindTargetDebuff(spellName)
     if not UnitExists("target") then return nil end
 
     local now = GetTime()
-    local targetGUID = UnitGUID("target")
+    local targetKey = GetTargetKey()
 
     -- 1. Check event-tracked debuffs FIRST (100% immune to secret values & taint)
-    if targetGUID and self.activeDebuffs and self.activeDebuffs[targetGUID] then
+    if targetKey and self.activeDebuffs and self.activeDebuffs[targetKey] then
         local debuffKey = GetCanonicalDebuffName(spellName)
-        if debuffKey and self.activeDebuffs[targetGUID][debuffKey] then
-            local debuff = self.activeDebuffs[targetGUID][debuffKey]
+        if debuffKey and self.activeDebuffs[targetKey][debuffKey] then
+            local debuff = self.activeDebuffs[targetKey][debuffKey]
             if debuff.expirationTime and debuff.expirationTime > now then
                 return debuff.duration, debuff.expirationTime, debuff.count, debuff.icon
             else
-                self.activeDebuffs[targetGUID][debuffKey] = nil
+                self.activeDebuffs[targetKey][debuffKey] = nil
             end
         end
     end
@@ -574,11 +600,11 @@ function WildCat:FindTargetDebuff(spellName)
                         local exp = aura.expirationTime
                         if IsSafeNumber(d) and IsSafeNumber(exp) and exp > now then
                             local count = SafeNumber(aura.applications or aura.charges, 1)
-                            if targetGUID then
+                            if targetKey then
                                 local k = GetCanonicalDebuffName(spellName)
                                 if k then
-                                    if not self.activeDebuffs[targetGUID] then self.activeDebuffs[targetGUID] = {} end
-                                    self.activeDebuffs[targetGUID][k] = {
+                                    if not self.activeDebuffs[targetKey] then self.activeDebuffs[targetKey] = {} end
+                                    self.activeDebuffs[targetKey][k] = {
                                         start = exp - d,
                                         duration = d,
                                         expirationTime = exp,
@@ -603,11 +629,11 @@ function WildCat:FindTargetDebuff(spellName)
                     local exp = aura.expirationTime
                     if IsSafeNumber(d) and IsSafeNumber(exp) and exp > now then
                         local count = SafeNumber(aura.applications or aura.charges, 1)
-                        if targetGUID then
+                        if targetKey then
                             local k = GetCanonicalDebuffName(spellName)
                             if k then
-                                if not self.activeDebuffs[targetGUID] then self.activeDebuffs[targetGUID] = {} end
-                                self.activeDebuffs[targetGUID][k] = {
+                                if not self.activeDebuffs[targetKey] then self.activeDebuffs[targetKey] = {} end
+                                self.activeDebuffs[targetKey][k] = {
                                     start = exp - d,
                                     duration = d,
                                     expirationTime = exp,
@@ -638,11 +664,11 @@ function WildCat:FindTargetDebuff(spellName)
             if (unitCaster == "player" or unitCaster == nil) and spellNameMatches(name, spellName) then
                 if IsSafeNumber(duration) and IsSafeNumber(expirationTime) and expirationTime > now then
                     local cnt = SafeNumber(count, 1)
-                    if targetGUID then
+                    if targetKey then
                         local k = GetCanonicalDebuffName(spellName)
                         if k then
-                            if not self.activeDebuffs[targetGUID] then self.activeDebuffs[targetGUID] = {} end
-                            self.activeDebuffs[targetGUID][k] = {
+                            if not self.activeDebuffs[targetKey] then self.activeDebuffs[targetKey] = {} end
+                            self.activeDebuffs[targetKey][k] = {
                                 start = expirationTime - duration,
                                 duration = duration,
                                 expirationTime = expirationTime,
@@ -1260,9 +1286,9 @@ WildCat:SetScript("OnUpdate", function(self, elapsed)
         end
 
         if UnitExists("target") and UnitIsDead("target") then
-            local targetGUID = UnitGUID("target")
-            if targetGUID and self.activeDebuffs[targetGUID] then
-                self.activeDebuffs[targetGUID] = nil
+            local targetKey = GetTargetKey()
+            if targetKey and self.activeDebuffs[targetKey] then
+                self.activeDebuffs[targetKey] = nil
             end
         end
 
@@ -1339,10 +1365,13 @@ WildCat:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5)
         self:CheckFormChange()
 
     elseif event == "PLAYER_TARGET_CHANGED" then
+        if self.activeDebuffs then
+            self.activeDebuffs["target"] = nil
+        end
         if UnitExists("target") and UnitIsDead("target") then
-            local targetGUID = UnitGUID("target")
-            if targetGUID and self.activeDebuffs[targetGUID] then
-                self.activeDebuffs[targetGUID] = nil
+            local targetKey = GetTargetKey()
+            if targetKey and self.activeDebuffs[targetKey] then
+                self.activeDebuffs[targetKey] = nil
             end
         end
         self:UpdateComboPoints()
@@ -1375,7 +1404,7 @@ WildCat:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5)
         end
         -- Multi-argument scan for string spellName
         for _, arg in ipairs({ arg2, arg3, arg4 }) do
-            if type(arg) == "string" and arg ~= "" and not string.find(arg, "^Cast%-") then
+            if IsSafeString(arg) and arg ~= "" and not string.find(arg, "^Cast%-") then
                 spellName = arg
                 break
             end
@@ -1385,12 +1414,12 @@ WildCat:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5)
         if not spellName and spellID then
             if C_Spell and C_Spell.GetSpellInfo then
                 local ok, info = pcall(C_Spell.GetSpellInfo, spellID)
-                if ok and info and info.name then
+                if ok and IsSafeTable(info) and IsSafeString(info.name) then
                     spellName = info.name
                 end
             elseif GetSpellInfo then
                 local ok, infoName = pcall(GetSpellInfo, spellID)
-                if ok and infoName then
+                if ok and IsSafeString(infoName) then
                     spellName = infoName
                 end
             end
@@ -1401,9 +1430,11 @@ WildCat:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5)
             matchedEntry = KNOWN_SPELL_IDS[spellID]
         end
 
-        if not matchedEntry and spellName then
-            local low = string.lower(spellName)
-            matchedEntry = KNOWN_SPELL_NAMES[low]
+        if not matchedEntry and spellName and IsSafeString(spellName) then
+            local ok, low = pcall(string.lower, spellName)
+            if ok and low then
+                matchedEntry = KNOWN_SPELL_NAMES[low]
+            end
         end
 
         if matchedEntry then
@@ -1419,8 +1450,8 @@ WildCat:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5)
         end
 
         -- Check if this cast applies a debuff on the target
-        local targetGUID = UnitGUID("target")
-        if targetGUID and not UnitIsDead("target") and UnitCanAttack("player", "target") then
+        local targetKey = GetTargetKey()
+        if targetKey and not UnitIsDead("target") and UnitCanAttack("player", "target") then
             local debuffKey, debuffInfo = nil, nil
             if spellID then
                 debuffKey, debuffInfo = GetCanonicalDebuffName(spellID)
@@ -1433,15 +1464,15 @@ WildCat:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5)
                     debuffInfo.spellIDs[spellID] = true
                 end
                 local now = GetTime()
-                if not self.activeDebuffs[targetGUID] then
-                    self.activeDebuffs[targetGUID] = {}
+                if not self.activeDebuffs[targetKey] then
+                    self.activeDebuffs[targetKey] = {}
                 end
-                local cur = self.activeDebuffs[targetGUID][debuffKey]
+                local cur = self.activeDebuffs[targetKey][debuffKey]
                 local count = 1
                 if debuffInfo.maxStacks and debuffInfo.maxStacks > 1 and cur and (cur.expirationTime > now) then
                     count = math.min(debuffInfo.maxStacks, cur.count + 1)
                 end
-                self.activeDebuffs[targetGUID][debuffKey] = {
+                self.activeDebuffs[targetKey][debuffKey] = {
                     start = now,
                     duration = debuffInfo.duration,
                     expirationTime = now + debuffInfo.duration,
