@@ -1242,6 +1242,13 @@ WildCat:SetScript("OnUpdate", function(self, elapsed)
             return
         end
 
+        if UnitExists("target") and UnitIsDead("target") then
+            local targetGUID = UnitGUID("target")
+            if targetGUID and self.activeDebuffs[targetGUID] then
+                self.activeDebuffs[targetGUID] = nil
+            end
+        end
+
         self:UpdateAlpha(false)
         self:UpdateComboPoints()
         self:UpdatePowerBar()
@@ -1280,7 +1287,6 @@ WildCat:RegisterEvent("UNIT_MAXPOWER")
 WildCat:RegisterEvent("SPELL_UPDATE_COOLDOWN")
 WildCat:RegisterEvent("ACTIONBAR_UPDATE_COOLDOWN")
 WildCat:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
-WildCat:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
 
 WildCat:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5)
     if event == "ADDON_LOADED" and arg1 == ADDON_NAME then
@@ -1303,6 +1309,12 @@ WildCat:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5)
         self:CheckFormChange()
 
     elseif event == "PLAYER_TARGET_CHANGED" then
+        if UnitExists("target") and UnitIsDead("target") then
+            local targetGUID = UnitGUID("target")
+            if targetGUID and self.activeDebuffs[targetGUID] then
+                self.activeDebuffs[targetGUID] = nil
+            end
+        end
         self:UpdateComboPoints()
         self:UpdateBars()
 
@@ -1429,92 +1441,6 @@ WildCat:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5)
                     icon = WildCat:GetSpellIcon(debuffInfo.name),
                 }
                 self:UpdateBars()
-            end
-        end
-
-    elseif event == "COMBAT_LOG_EVENT_UNFILTERED" then
-        if not CombatLogGetCurrentEventInfo then return end
-        local ok, timestamp, subevent, hideCaster, sourceGUID, sourceName, sourceFlags, sourceRaidFlags,
-              destGUID, destName, destFlags, destRaidFlags,
-              spellId, spellName = pcall(CombatLogGetCurrentEventInfo)
-
-        if not ok or not subevent then return end
-
-        local playerGUID = UnitGUID("player")
-        if not playerGUID then return end
-
-        -- Target died: clean up active debuffs on that unit
-        if subevent == "UNIT_DIED" or subevent == "UNIT_DESTROYED" then
-            if destGUID and self.activeDebuffs[destGUID] then
-                self.activeDebuffs[destGUID] = nil
-                if destGUID == UnitGUID("target") then
-                    self:UpdateBars()
-                end
-            end
-            return
-        end
-
-        -- Track debuffs applied by player to any destination unit
-        if sourceGUID == playerGUID and destGUID then
-            local debuffKey, debuffInfo = GetCanonicalDebuffName(spellId or spellName)
-            if not debuffKey and spellName then
-                debuffKey, debuffInfo = GetCanonicalDebuffName(spellName)
-            end
-
-            if debuffKey and debuffInfo then
-                local now = GetTime()
-                if not self.activeDebuffs[destGUID] then
-                    self.activeDebuffs[destGUID] = {}
-                end
-
-                if subevent == "SPELL_AURA_APPLIED" or subevent == "SPELL_AURA_REFRESH" then
-                    local dur = debuffInfo.duration
-                    local cur = self.activeDebuffs[destGUID][debuffKey]
-                    local count = (cur and cur.count) or 1
-                    self.activeDebuffs[destGUID][debuffKey] = {
-                        start = now,
-                        duration = dur,
-                        expirationTime = now + dur,
-                        count = count,
-                        icon = WildCat:GetSpellIcon(debuffInfo.name),
-                    }
-                    if destGUID == UnitGUID("target") then
-                        self:UpdateBars()
-                    end
-
-                elseif subevent == "SPELL_AURA_APPLIED_DOSE" then
-                    local dur = debuffInfo.duration
-                    local cur = self.activeDebuffs[destGUID][debuffKey]
-                    local count = cur and (cur.count + 1) or 1
-                    if debuffInfo.maxStacks and count > debuffInfo.maxStacks then
-                        count = debuffInfo.maxStacks
-                    end
-                    self.activeDebuffs[destGUID][debuffKey] = {
-                        start = now,
-                        duration = dur,
-                        expirationTime = now + dur,
-                        count = count,
-                        icon = WildCat:GetSpellIcon(debuffInfo.name),
-                    }
-                    if destGUID == UnitGUID("target") then
-                        self:UpdateBars()
-                    end
-
-                elseif subevent == "SPELL_AURA_REMOVED_DOSE" then
-                    local cur = self.activeDebuffs[destGUID][debuffKey]
-                    if cur then
-                        cur.count = math.max(1, cur.count - 1)
-                        if destGUID == UnitGUID("target") then
-                            self:UpdateBars()
-                        end
-                    end
-
-                elseif subevent == "SPELL_AURA_REMOVED" then
-                    self.activeDebuffs[destGUID][debuffKey] = nil
-                    if destGUID == UnitGUID("target") then
-                        self:UpdateBars()
-                    end
-                end
             end
         end
     end
