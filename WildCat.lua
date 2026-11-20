@@ -200,6 +200,8 @@ function WildCat:ResolveSpellID(spellName)
         ["Enrage"]                  = 5229,
         ["Frenzied Regeneration"]   = 22842,
         ["Growl"]                   = 6795,
+        ["Shifting Power"]          = 1322605,
+        ["Primal Bite"]             = 1322601,
     }
     if standardIDs[spellName] then
         spellIDCache[spellName] = standardIDs[spellName]
@@ -234,7 +236,67 @@ function WildCat:ResolveSpellID(spellName)
     return nil
 end
 
--- Safely queries cooldown for a given spell identifier (name or ID) without type errors
+-- Helper to safely check if a value is a valid, readable number (not a Blizzard secret value or nil)
+local function IsSafeNumber(val)
+    if type(val) ~= "number" then return false end
+    if issecretvalue and issecretvalue(val) then return false end
+    if canaccessvalue and not canaccessvalue(val) then return false end
+    local ok, res = pcall(function() return val > 0 end)
+    return ok and res
+end
+
+local function IsSafeDuration(val)
+    if type(val) ~= "number" then return false end
+    if issecretvalue and issecretvalue(val) then return false end
+    if canaccessvalue and not canaccessvalue(val) then return false end
+    local ok, res = pcall(function() return val > 1.0 end)
+    return ok and res
+end
+
+local function SafeNumber(val, default)
+    if not IsSafeNumber(val) then
+        return default or 0
+    end
+    return val
+end
+
+-- Known abilities and their base cooldowns for instant, taint-proof event tracking
+local KNOWN_SPELL_IDS = {
+    [1322605] = { name = "Shifting Power", duration = 8.0 },
+    [1322601] = { name = "Primal Bite", duration = 6.0 },
+    [1850]    = { name = "Dash", duration = 180.0 },
+    [49376]   = { name = "Feral Charge (Cat)", duration = 15.0 },
+    [16979]   = { name = "Feral Charge (Bear)", duration = 15.0 },
+    [8998]    = { name = "Cower", duration = 10.0 },
+    [5211]    = { name = "Bash", duration = 60.0 },
+    [5209]    = { name = "Challenging Roar", duration = 600.0 },
+    [5229]    = { name = "Enrage", duration = 60.0 },
+    [22842]   = { name = "Frenzied Regeneration", duration = 180.0 },
+    [6795]    = { name = "Growl", duration = 8.0 },
+    [5217]    = { name = "Tiger's Fury", duration = 30.0 },
+    [22812]   = { name = "Barkskin", duration = 60.0 },
+    [61336]   = { name = "Survival Instincts", duration = 180.0 },
+}
+
+local KNOWN_SPELL_NAMES = {
+    ["shifting power"]         = { name = "Shifting Power", duration = 8.0, id = 1322605 },
+    ["primal bite"]            = { name = "Primal Bite", duration = 6.0, id = 1322601 },
+    ["dash"]                   = { name = "Dash", duration = 180.0, id = 1850 },
+    ["feral charge (cat)"]     = { name = "Feral Charge (Cat)", duration = 15.0, id = 49376 },
+    ["feral charge (bear)"]    = { name = "Feral Charge (Bear)", duration = 15.0, id = 16979 },
+    ["feral charge"]           = { name = "Feral Charge", duration = 15.0, id = 16979 },
+    ["cower"]                  = { name = "Cower", duration = 10.0, id = 8998 },
+    ["bash"]                   = { name = "Bash", duration = 60.0, id = 5211 },
+    ["challenging roar"]       = { name = "Challenging Roar", duration = 600.0, id = 5209 },
+    ["enrage"]                 = { name = "Enrage", duration = 60.0, id = 5229 },
+    ["frenzied regeneration"]  = { name = "Frenzied Regeneration", duration = 180.0, id = 22842 },
+    ["growl"]                  = { name = "Growl", duration = 8.0, id = 6795 },
+    ["tiger's fury"]           = { name = "Tiger's Fury", duration = 30.0, id = 5217 },
+    ["barkskin"]               = { name = "Barkskin", duration = 60.0, id = 22812 },
+    ["survival instincts"]     = { name = "Survival Instincts", duration = 180.0, id = 61336 },
+}
+
+-- Safely queries cooldown for a given spell identifier (name or ID) without type or secret value errors
 local function QueryRawCooldown(identifier)
     if not identifier then return 0, 0, false end
 
@@ -242,9 +304,9 @@ local function QueryRawCooldown(identifier)
     if C_Spell and C_Spell.GetSpellCooldown then
         local ok, cd = pcall(C_Spell.GetSpellCooldown, identifier)
         if ok and type(cd) == "table" then
-            local s = cd.startTime or cd.start or 0
-            local d = cd.duration or 0
-            if type(s) == "number" and type(d) == "number" and s > 0 and d > 1.0 then
+            local s = cd.startTime or cd.start
+            local d = cd.duration
+            if IsSafeNumber(s) and IsSafeDuration(d) then
                 return s, d, cd.isEnabled
             end
         end
@@ -255,15 +317,13 @@ local function QueryRawCooldown(identifier)
         local ok, r1, r2, r3 = pcall(GetSpellCooldown, identifier)
         if ok then
             if type(r1) == "table" then
-                local s = r1.startTime or r1.start or 0
-                local d = r1.duration or 0
-                if type(s) == "number" and type(d) == "number" and s > 0 and d > 1.0 then
+                local s = r1.startTime or r1.start
+                local d = r1.duration
+                if IsSafeNumber(s) and IsSafeDuration(d) then
                     return s, d, r1.isEnabled
                 end
-            elseif type(r1) == "number" and type(r2) == "number" then
-                if r1 > 0 and r2 > 1.0 then
-                    return r1, r2, r3
-                end
+            elseif IsSafeNumber(r1) and IsSafeDuration(r2) then
+                return r1, r2, r3
             end
         end
     end
@@ -272,9 +332,9 @@ local function QueryRawCooldown(identifier)
     if C_Spell and C_Spell.GetSpellCooldownDuration then
         local ok, durObj = pcall(C_Spell.GetSpellCooldownDuration, identifier)
         if ok and type(durObj) == "table" then
-            local s = durObj.startTime or durObj.start or 0
-            local d = durObj.duration or 0
-            if type(s) == "number" and type(d) == "number" and s > 0 and d > 1.0 then
+            local s = durObj.startTime or durObj.start
+            local d = durObj.duration
+            if IsSafeNumber(s) and IsSafeDuration(d) then
                 return s, d, true
             end
         end
@@ -292,15 +352,15 @@ function WildCat:GetActionCooldownForSpell(spellName)
     local cachedSlot = actionSlotCache[spellName]
     if cachedSlot then
         local ok, start, duration, enabled = pcall(GetActionCooldown, cachedSlot)
-        if ok and type(start) == "number" and type(duration) == "number" and start > 0 and duration > 1.0 then
+        if ok and IsSafeNumber(start) and IsSafeDuration(duration) then
             return start, duration, enabled
         end
     end
 
     -- Scan action bar slots (1 to 120)
     for slot = 1, 120 do
-        local actionType, id = GetActionInfo(slot)
-        if actionType == "spell" and id then
+        local okAction, actionType, id = pcall(GetActionInfo, slot)
+        if okAction and actionType == "spell" and id then
             local name
             if C_Spell and C_Spell.GetSpellInfo then
                 local ok, info = pcall(C_Spell.GetSpellInfo, id)
@@ -312,11 +372,11 @@ function WildCat:GetActionCooldownForSpell(spellName)
             if name and string.lower(name) == targetName then
                 actionSlotCache[spellName] = slot
                 local ok, start, duration, enabled = pcall(GetActionCooldown, slot)
-                if ok and type(start) == "number" and type(duration) == "number" and start > 0 and duration > 1.0 then
+                if ok and IsSafeNumber(start) and IsSafeDuration(duration) then
                     return start, duration, enabled
                 end
             end
-        elseif actionType == "macro" and id then
+        elseif okAction and actionType == "macro" and id then
             local matched = false
             local macroSpell = GetMacroSpell and GetMacroSpell(id)
             if macroSpell and string.lower(macroSpell) == targetName then
@@ -331,7 +391,7 @@ function WildCat:GetActionCooldownForSpell(spellName)
             if matched then
                 actionSlotCache[spellName] = slot
                 local ok, start, duration, enabled = pcall(GetActionCooldown, slot)
-                if ok and type(start) == "number" and type(duration) == "number" and start > 0 and duration > 1.0 then
+                if ok and IsSafeNumber(start) and IsSafeDuration(duration) then
                     return start, duration, enabled
                 end
             end
@@ -344,34 +404,36 @@ end
 function WildCat:GetSpellCooldownInfo(spellName)
     if not spellName then return 0, 0, false end
 
-    -- 1. Query by spellName directly
-    local s, d, e = QueryRawCooldown(spellName)
-    if s > 0 and d > 1.0 then
-        return s, d, e
-    end
+    local now = GetTime()
 
-    -- 2. Query by resolved spellID
-    local spellID = WildCat:ResolveSpellID(spellName)
-    if spellID then
-        s, d, e = QueryRawCooldown(spellID)
-        if s > 0 and d > 1.0 then
-            return s, d, e
-        end
-    end
-
-    -- 3. Query hotbar / action bar slots (covers macros like /cast [nocombat] Prowl; Shifting Power)
-    s, d, e = WildCat:GetActionCooldownForSpell(spellName)
-    if s > 0 and d > 1.0 then
-        return s, d, e
-    end
-
-    -- 4. Event cast tracker fallback (from UNIT_SPELLCAST_SUCCEEDED)
+    -- 1. Event cast tracker (pure local Lua numbers, 100% immune to secret value taint)
     if self.activeCooldowns and self.activeCooldowns[spellName] then
         local tracked = self.activeCooldowns[spellName]
-        if (tracked.start + tracked.duration) > GetTime() then
+        if (tracked.start + tracked.duration) > now then
             return tracked.start, tracked.duration, true
         else
             self.activeCooldowns[spellName] = nil
+        end
+    end
+
+    -- 2. Query hotbar / action bar slots (covers macros like /cast [nocombat] Prowl; Shifting Power)
+    local s, d, e = WildCat:GetActionCooldownForSpell(spellName)
+    if IsSafeNumber(s) and IsSafeDuration(d) and (s + d) > now then
+        return s, d, e
+    end
+
+    -- 3. Query by spellName directly
+    s, d, e = QueryRawCooldown(spellName)
+    if IsSafeNumber(s) and IsSafeDuration(d) and (s + d) > now then
+        return s, d, e
+    end
+
+    -- 4. Query by resolved spellID
+    local spellID = WildCat:ResolveSpellID(spellName)
+    if spellID then
+        s, d, e = QueryRawCooldown(spellID)
+        if IsSafeNumber(s) and IsSafeDuration(d) and (s + d) > now then
+            return s, d, e
         end
     end
 
@@ -399,12 +461,12 @@ function WildCat:FindTargetDebuff(spellName)
     -- Modern C_UnitAuras API
     if C_UnitAuras and C_UnitAuras.GetDebuffDataByIndex then
         for i = 1, 40 do
-            local aura = C_UnitAuras.GetDebuffDataByIndex("target", i)
-            if not aura then break end
+            local ok, aura = pcall(C_UnitAuras.GetDebuffDataByIndex, "target", i)
+            if not ok or not aura then break end
             if aura.sourceUnit == "player" and spellNameMatches(aura.name, spellName) then
-                local duration = aura.duration or 0
-                local expirationTime = aura.expirationTime or 0
-                local count = aura.applications or aura.charges or 1
+                local duration = SafeNumber(aura.duration, 0)
+                local expirationTime = SafeNumber(aura.expirationTime, 0)
+                local count = SafeNumber(aura.applications or aura.charges, 1)
                 return duration, expirationTime, count, aura.icon
             end
         end
@@ -413,17 +475,17 @@ function WildCat:FindTargetDebuff(spellName)
 
     -- Classic UnitDebuff / UnitAura
     for i = 1, 40 do
-        local name, icon, count, debuffType, duration, expirationTime, unitCaster, _, _, spellId
+        local ok, name, icon, count, debuffType, duration, expirationTime, unitCaster, _, _, spellId
         if UnitDebuff then
-            name, icon, count, debuffType, duration, expirationTime, unitCaster, _, _, spellId = UnitDebuff("target", i)
+            ok, name, icon, count, debuffType, duration, expirationTime, unitCaster, _, _, spellId = pcall(UnitDebuff, "target", i)
         end
-        if not name and UnitAura then
-            name, icon, count, debuffType, duration, expirationTime, unitCaster, _, _, spellId = UnitAura("target", i, "HARMFUL")
+        if (not ok or not name) and UnitAura then
+            ok, name, icon, count, debuffType, duration, expirationTime, unitCaster, _, _, spellId = pcall(UnitAura, "target", i, "HARMFUL")
         end
-        if not name then break end
+        if not ok or not name then break end
 
         if (unitCaster == "player" or unitCaster == nil) and spellNameMatches(name, spellName) then
-            return duration or 0, expirationTime or 0, count or 1, icon
+            return SafeNumber(duration, 0), SafeNumber(expirationTime, 0), SafeNumber(count, 1), icon
         end
     end
 
@@ -483,10 +545,11 @@ function WildCat:GetCurrentForm()
         -- Resolve spellID to name if name wasn't provided directly
         if not name and type(spellID) == "number" and spellID > 0 then
             if C_Spell and C_Spell.GetSpellInfo then
-                local info = C_Spell.GetSpellInfo(spellID)
-                name = info and info.name
+                local ok, info = pcall(C_Spell.GetSpellInfo, spellID)
+                name = ok and info and info.name
             elseif GetSpellInfo then
-                name = GetSpellInfo(spellID)
+                local ok, spellInfoName = pcall(GetSpellInfo, spellID)
+                name = ok and spellInfoName
             end
         end
 
@@ -505,12 +568,13 @@ function WildCat:GetCurrentForm()
     for i = 1, 40 do
         local auraName
         if C_UnitAuras and C_UnitAuras.GetBuffDataByIndex then
-            local aura = C_UnitAuras.GetBuffDataByIndex("player", i)
-            if not aura then break end
+            local ok, aura = pcall(C_UnitAuras.GetBuffDataByIndex, "player", i)
+            if not ok or not aura then break end
             auraName = aura.name
         elseif UnitBuff then
-            auraName = UnitBuff("player", i)
-            if not auraName then break end
+            local ok, name = pcall(UnitBuff, "player", i)
+            if not ok or not name then break end
+            auraName = name
         end
 
         if type(auraName) == "string" then
@@ -774,10 +838,12 @@ function WildCat:UpdateComboPoints()
         cp = 3 -- preview state
     else
         if UnitPower then
-            cp = UnitPower("player", (Enum and Enum.PowerType and Enum.PowerType.ComboPoints) or 4) or 0
+            local ok, val = pcall(UnitPower, "player", (Enum and Enum.PowerType and Enum.PowerType.ComboPoints) or 4)
+            if ok and IsSafeNumber(val) then cp = val end
         end
         if cp == 0 and GetComboPoints then
-            cp = GetComboPoints("player", "target") or 0
+            local ok, val = pcall(GetComboPoints, "player", "target")
+            if ok and IsSafeNumber(val) then cp = val end
         end
     end
 
@@ -823,8 +889,10 @@ function WildCat:UpdatePowerBar()
         current = isCat and 85 or 60
         maxVal = 100
     else
-        current = UnitPower("player", powerType) or 0
-        maxVal = UnitPowerMax("player", powerType) or 100
+        local ok1, cur = pcall(UnitPower, "player", powerType)
+        current = (ok1 and IsSafeNumber(cur)) and cur or 0
+        local ok2, mx = pcall(UnitPowerMax, "player", powerType)
+        maxVal = (ok2 and IsSafeNumber(mx)) and mx or 100
         if maxVal <= 0 then maxVal = 100 end
     end
 
@@ -861,13 +929,13 @@ local function formatRemainingTime(rem)
     end
 end
 
--- Key Attack Saturation Ramp: grey at 0% fill, ramping up to full orange at 100%
+-- Key Attack & Cooldown Saturation Ramp: 0% saturation (greyscale) at 0% fill, ramping up to full color at 100%
 local function getRampedSaturationColor(baseR, baseG, baseB, progress)
-    local greyR, greyG, greyB = 0.42, 0.42, 0.42
     local p = math.max(0.0, math.min(1.0, progress))
-    local r = greyR + (baseR - greyR) * p
-    local g = greyG + (baseG - greyG) * p
-    local b = greyB + (baseB - greyB) * p
+    local grey = 0.299 * baseR + 0.587 * baseG + 0.114 * baseB
+    local r = grey + (baseR - grey) * p
+    local g = grey + (baseG - grey) * p
+    local b = grey + (baseB - grey) * p
     return r, g, b
 end
 
@@ -921,7 +989,7 @@ function WildCat:UpdateBars()
                 -- Live Gameplay Tracking
                 if barConfig.type == "dot" or barConfig.type == "debuff" then
                     local duration, expirationTime, count, icon = WildCat:FindTargetDebuff(barConfig.name)
-                    if duration and duration > 0 and expirationTime and expirationTime > now then
+                    if IsSafeNumber(duration) and IsSafeNumber(expirationTime) and expirationTime > now then
                         local remaining = expirationTime - now
                         barProgress = math.max(0, math.min(1, remaining / duration))
                         local timeFormatted = formatRemainingTime(remaining)
@@ -944,7 +1012,7 @@ function WildCat:UpdateBars()
                 elseif barConfig.type == "key_attack" or barConfig.type == "buff_cd" then
                     -- Counts UP until ready (filling left to right). Greyed out at 0%, ramps up in saturation until full.
                     local start, duration, enabled = WildCat:GetSpellCooldownInfo(barConfig.name)
-                    if start and start > 0 and duration and duration > 1.0 and (start + duration) > now then
+                    if IsSafeNumber(start) and IsSafeDuration(duration) and (start + duration) > now then
                         local remaining = (start + duration) - now
                         barProgress = math.max(0, math.min(1, 1 - (remaining / duration)))
                         timeString = formatRemainingTime(remaining)
@@ -963,7 +1031,7 @@ function WildCat:UpdateBars()
                 elseif barConfig.type == "other_cd" then
                     -- Hotbar Cooldown timer
                     local start, duration, enabled = WildCat:GetSpellCooldownInfo(barConfig.name)
-                    if start and start > 0 and duration and duration > 1.0 and (start + duration) > now then
+                    if IsSafeNumber(start) and IsSafeDuration(duration) and (start + duration) > now then
                         local remaining = (start + duration) - now
                         barProgress = math.max(0, math.min(1, remaining / duration))
                         timeString = formatRemainingTime(remaining)
@@ -1062,7 +1130,7 @@ WildCat:RegisterEvent("SPELL_UPDATE_COOLDOWN")
 WildCat:RegisterEvent("ACTIONBAR_UPDATE_COOLDOWN")
 WildCat:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
 
-WildCat:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
+WildCat:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5)
     if event == "ADDON_LOADED" and arg1 == ADDON_NAME then
         WildCatDB = deepMergeDefaults(WildCatDB or {}, DEFAULT_CONFIG)
         if not WildCatDB.frameHeight or WildCatDB.frameHeight > 250 then
@@ -1103,50 +1171,55 @@ WildCat:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
         self:UpdateBars()
 
     elseif event == "UNIT_SPELLCAST_SUCCEEDED" and arg1 == "player" then
-        local spellID = (type(arg3) == "number") and arg3 or ((type(arg2) == "number") and arg2 or nil)
-        local spellName
-        if type(arg2) == "string" and not string.find(arg2, "Cast%-") then
-            spellName = arg2
+        local spellID, spellName
+        -- Multi-argument scan for numeric spellID
+        for _, arg in ipairs({ arg2, arg3, arg4, arg5 }) do
+            if type(arg) == "number" and arg > 0 then
+                spellID = arg
+                break
+            end
+        end
+        -- Multi-argument scan for string spellName
+        for _, arg in ipairs({ arg2, arg3, arg4 }) do
+            if type(arg) == "string" and arg ~= "" and not string.find(arg, "^Cast%-") then
+                spellName = arg
+                break
+            end
         end
 
-        if not spellName and spellID then
+        local matchedEntry = nil
+        if spellID and KNOWN_SPELL_IDS[spellID] then
+            matchedEntry = KNOWN_SPELL_IDS[spellID]
+        end
+
+        if not matchedEntry and spellName then
+            local low = string.lower(spellName)
+            matchedEntry = KNOWN_SPELL_NAMES[low]
+        end
+
+        if not matchedEntry and spellID then
             if C_Spell and C_Spell.GetSpellInfo then
                 local ok, info = pcall(C_Spell.GetSpellInfo, spellID)
-                spellName = ok and info and info.name
+                if ok and info and info.name then
+                    matchedEntry = KNOWN_SPELL_NAMES[string.lower(info.name)]
+                end
             elseif GetSpellInfo then
                 local ok, infoName = pcall(GetSpellInfo, spellID)
-                spellName = ok and infoName
+                if ok and infoName then
+                    matchedEntry = KNOWN_SPELL_NAMES[string.lower(infoName)]
+                end
             end
         end
 
-        local lowName = spellName and string.lower(spellName) or ""
-        if string.find(lowName, "shifting power") then
-            if spellID then
-                spellIDCache["Shifting Power"] = spellID
-            end
+        if matchedEntry then
             local now = GetTime()
-            local _, dur = WildCat:GetSpellCooldownInfo("Shifting Power")
-            if not dur or dur <= 1.0 then
-                dur = 8.0
-            end
-            self.activeCooldowns["Shifting Power"] = {
+            self.activeCooldowns[matchedEntry.name] = {
                 start = now,
-                duration = dur,
+                duration = matchedEntry.duration,
             }
-            self:UpdateBars()
-        elseif string.find(lowName, "primal bite") then
-            if spellID then
-                spellIDCache["Primal Bite"] = spellID
+            if matchedEntry.id then
+                spellIDCache[matchedEntry.name] = matchedEntry.id
             end
-            local now = GetTime()
-            local _, dur = WildCat:GetSpellCooldownInfo("Primal Bite")
-            if not dur or dur <= 1.0 then
-                dur = 6.0
-            end
-            self.activeCooldowns["Primal Bite"] = {
-                start = now,
-                duration = dur,
-            }
             self:UpdateBars()
         end
     end
