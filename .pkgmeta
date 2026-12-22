@@ -1,0 +1,4 @@
+package-as: WildCat
+
+ignore:
+  - spec.txt
