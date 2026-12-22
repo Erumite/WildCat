@@ -1,7 +1,7 @@
 --[[
     WildCat - Feral Druid Bar & Resource Tracker for World of Warcraft: Forever
     Author: Eremite
-    Version: 1.0.0
+    Version: 1.0.1
 ]]
 
 -- Only load for Druids

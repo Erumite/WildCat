@@ -1,7 +1,7 @@
 --[[
     WildCat - Configuration Interface & Slash Commands
     Author: Eremite
-    Version: 1.0.0
+    Version: 1.0.1
 ]]
 
 -- Only load for Druids

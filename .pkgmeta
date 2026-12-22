@@ -1,4 +1,4 @@
 package-as: WildCat
 
 ignore:
-  - spec.txt
+  - Agents.md
