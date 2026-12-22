@@ -58,6 +58,7 @@
 
 ### 5. Inactive Bar State & Filtering
 - **Player-Only Target Filtering**: Only tracks DoTs and debuffs cast by *you*, preventing interference from other Druids in your party or raid.
+- **Automatic Unlock Filtering**: Automatically hides abilities, DoTs, debuffs, and talent-gated spells (such as `Lacerate`, `Primal Bite`, `Shifting Power`, and `Feral Charge`) until they are unlocked/learned on your character. Can be toggled via **Hide abilities not yet unlocked** in settings.
 - **Configurable Inactive Behavior**: Defaults to showing bars when inactive (0% fill for DoTs, 100% "Ready" for off-cooldown abilities). Each individual bar has a **Hide inactive** toggle in the configuration menu if you prefer a dynamic display.
 
 ### 6. Full Customization Panel & Moving

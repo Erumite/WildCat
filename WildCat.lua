@@ -12,6 +12,7 @@ end
 
 local ADDON_NAME = "WildCat"
 local WildCat = CreateFrame("Frame", "WildCatFrame", UIParent)
+WildCat:Hide()
 _G["WildCat"] = WildCat
 
 -- Texture paths
@@ -55,6 +56,7 @@ local DEFAULT_CONFIG = {
     spacing = 0,
     frameHeight = 150,
     showPowerText = true,
+    hideUnlearned = true,
     isUnlocked = false,
     inCombatAlpha = 1.0,
     outOfCombatAlpha = 0.8,
@@ -83,11 +85,136 @@ local DEFAULT_CONFIG = {
     }
 }
 
+-- WoW Forever ability unlock metadata (trainer levels, talent requirements, and spell aliases/IDs)
+local ABILITY_UNLOCK_DATA = {
+    -- Cat Form
+    ["rake"] = {
+        minLevel = 24,
+        requiresTalent = false,
+        spellNames = { "Rake" },
+        spellIDs = { 1822, 1823, 1824, 9904, 27003 },
+    },
+    ["rip"] = {
+        minLevel = 20,
+        requiresTalent = false,
+        spellNames = { "Rip" },
+        spellIDs = { 1079, 9492, 9493, 9752, 9894, 9896, 27008 },
+    },
+    ["pounce"] = {
+        minLevel = 36,
+        requiresTalent = false,
+        spellNames = { "Pounce" },
+        spellIDs = { 9005, 9823, 9827, 27006 },
+    },
+    ["shifting_power"] = {
+        minLevel = 40,
+        requiresTalent = true,
+        spellNames = { "Shifting Power" },
+        talentNames = { "Shifting Power" },
+        spellIDs = { 1322605 },
+    },
+    ["faerie_fire"] = {
+        minLevel = 18,
+        requiresTalent = false,
+        spellNames = { "Faerie Fire", "Faerie Fire (Feral)" },
+        talentNames = { "Faerie Fire (Feral)" },
+        spellIDs = { 770, 778, 9749, 9907, 16857, 17390, 17391, 17392 },
+    },
+    ["dash"] = {
+        minLevel = 26,
+        requiresTalent = false,
+        spellNames = { "Dash" },
+        spellIDs = { 1850, 9821 },
+    },
+    ["feral_charge_cat"] = {
+        minLevel = 20,
+        requiresTalent = true,
+        spellNames = { "Feral Charge (Cat)", "Feral Charge - Cat", "Feral Charge" },
+        talentNames = { "Feral Charge" },
+        spellIDs = { 49376, 16979 },
+    },
+    ["cower"] = {
+        minLevel = 28,
+        requiresTalent = false,
+        spellNames = { "Cower" },
+        spellIDs = { 8998, 9000, 9892 },
+    },
+
+    -- Bear Form
+    ["lacerate"] = {
+        minLevel = 25,
+        requiresTalent = true,
+        spellNames = { "Lacerate" },
+        talentNames = { "Lacerate" },
+        spellIDs = { 33745 },
+    },
+    ["primal_bite"] = {
+        minLevel = 40,
+        requiresTalent = true,
+        spellNames = { "Primal Bite" },
+        talentNames = { "Primal Bite" },
+        spellIDs = { 1322601 },
+    },
+    ["demoralizing_roar"] = {
+        minLevel = 10,
+        requiresTalent = false,
+        spellNames = { "Demoralizing Roar" },
+        spellIDs = { 99, 1735, 9490, 9747, 9898 },
+    },
+    ["bash"] = {
+        minLevel = 14,
+        requiresTalent = false,
+        spellNames = { "Bash" },
+        spellIDs = { 5211, 6798, 8983 },
+    },
+    ["challenging_roar"] = {
+        minLevel = 28,
+        requiresTalent = false,
+        spellNames = { "Challenging Roar" },
+        spellIDs = { 5209 },
+    },
+    ["feral_charge_bear"] = {
+        minLevel = 20,
+        requiresTalent = true,
+        spellNames = { "Feral Charge (Bear)", "Feral Charge - Bear", "Feral Charge" },
+        talentNames = { "Feral Charge" },
+        spellIDs = { 16979 },
+    },
+    ["enrage"] = {
+        minLevel = 12,
+        requiresTalent = false,
+        spellNames = { "Enrage" },
+        spellIDs = { 5229 },
+    },
+    ["frenzied_regen"] = {
+        minLevel = 36,
+        requiresTalent = false,
+        spellNames = { "Frenzied Regeneration" },
+        spellIDs = { 22842, 22895, 22896 },
+    },
+    ["growl"] = {
+        minLevel = 10,
+        requiresTalent = false,
+        spellNames = { "Growl" },
+        spellIDs = { 6795 },
+    },
+}
+
 -- Current runtime state
 WildCat.currentForm = nil -- "CAT", "BEAR", or nil
 WildCat.isTestMode = false
 WildCat.barFrames = {}
 WildCat.comboCircles = {}
+WildCat.knownSpellNames = {}
+WildCat.knownSpellIDs = {}
+WildCat.knownSpellNameToID = {}
+WildCat.knownTalents = {}
+WildCat.castKnownSpellNames = {}
+WildCat.castKnownSpellIDs = {}
+WildCat.spellbookHasData = false
+WildCat.spellbookCount = 0
+WildCat.talentsHasData = false
+WildCat.playerLevel = 1
 
 -- Utility: Deep Copy & Merge
 local function deepMergeDefaults(dst, src)
@@ -133,6 +260,7 @@ local spellIDCache = {}
 local actionSlotCache = {}
 WildCat.activeCooldowns = {}
 WildCat.activeDebuffs = {}
+WildCat.activeGlobalDebuffs = {}
 
 -- Dynamically scan the player's spellbook to find a spell's true numeric ID
 local function scanSpellbookForID(targetSpellName)
@@ -181,6 +309,15 @@ function WildCat:ResolveSpellID(spellName)
     if not spellName then return nil end
     if spellIDCache[spellName] then
         return spellIDCache[spellName]
+    end
+
+    -- 0. Live spellbook lookup (picks up custom WoW Forever spell IDs automatically)
+    if self.knownSpellNameToID then
+        local okLow, low = pcall(string.lower, spellName)
+        if okLow and low and self.knownSpellNameToID[low] then
+            spellIDCache[spellName] = self.knownSpellNameToID[low]
+            return self.knownSpellNameToID[low]
+        end
     end
 
     -- 1. Standard classic druid spell IDs
@@ -286,14 +423,460 @@ local function IsSafeTableKey(key)
     return ok
 end
 
-local function GetTargetKey()
-    if not UnitExists("target") then return nil end
-    local guid = UnitGUID("target")
-    if guid and IsSafeTableKey(guid) then
-        return guid
+local function IsSafeTrue(val)
+    if issecretvalue and issecretvalue(val) then return false end
+    if canaccessvalue and not canaccessvalue(val) then return false end
+    local ok, res = pcall(function() return val == true end)
+    return ok and res
+end
+
+--------------------------------------------------------------------------------
+-- Spellbook, Talent & Ability Unlock Detection (WoW Forever / Modern & Classic)
+--------------------------------------------------------------------------------
+
+local function IsSpellKnownByAPI(spellID)
+    if not IsSafeNumber(spellID) then return false end
+    local playerBank = (Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player) or 0
+
+    if C_SpellBook and C_SpellBook.IsSpellKnown then
+        local ok, known = pcall(C_SpellBook.IsSpellKnown, spellID)
+        if ok and IsSafeTrue(known) then return true end
     end
-    -- Fallback for instances or combat where Blizzard hides target GUIDs as secret values
-    return "target"
+    if C_SpellBook and C_SpellBook.IsSpellInSpellBook then
+        local ok, inBook = pcall(C_SpellBook.IsSpellInSpellBook, spellID, playerBank)
+        if ok and IsSafeTrue(inBook) then return true end
+    end
+    if IsPlayerSpell then
+        local ok, known = pcall(IsPlayerSpell, spellID)
+        if ok and IsSafeTrue(known) then return true end
+    end
+    if IsSpellKnown then
+        local ok, known = pcall(IsSpellKnown, spellID)
+        if ok and IsSafeTrue(known) then return true end
+    end
+    return false
+end
+
+function WildCat:RefreshKnownSpells(overrideLevel, clearCastCache)
+    if UnitLevel then
+        local ok, lvl = pcall(UnitLevel, "player")
+        if ok and IsSafeNumber(lvl) then
+            self.playerLevel = lvl
+        end
+    end
+    if IsSafeNumber(overrideLevel) and overrideLevel > (self.playerLevel or 1) then
+        self.playerLevel = overrideLevel
+    end
+
+    local newNames = {}
+    local newIDs = {}
+    local newNameToID = {}
+    local newTalents = {}
+    local scannedCount = 0
+
+    if clearCastCache then
+        self.castKnownSpellNames = {}
+        self.castKnownSpellIDs = {}
+    end
+
+    local function recordSpell(name, spellID)
+        if IsSafeString(name) and name ~= "" then
+            local okLow, low = pcall(string.lower, name)
+            if okLow and low then
+                newNames[low] = true
+                if IsSafeNumber(spellID) then
+                    newNameToID[low] = spellID
+                end
+            end
+        end
+        if IsSafeNumber(spellID) then
+            newIDs[spellID] = true
+        end
+        scannedCount = scannedCount + 1
+    end
+
+    -- 1. Modern C_SpellBook API (WoW 11.0 / 12.0 / WoW Forever Interface 16001)
+    local playerBank = (Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player) or 0
+    local itemTypeSpell = Enum and Enum.SpellBookItemType and Enum.SpellBookItemType.Spell
+    local itemTypeFuture = Enum and Enum.SpellBookItemType and Enum.SpellBookItemType.FutureSpell
+
+    if C_SpellBook and C_SpellBook.GetNumSpellBookSkillLines and C_SpellBook.GetSpellBookSkillLineInfo then
+        local okLines, numLines = pcall(C_SpellBook.GetNumSpellBookSkillLines)
+        if okLines and IsSafeNumber(numLines) then
+            for lineIdx = 1, numLines do
+                local okLine, lineInfo = pcall(C_SpellBook.GetSpellBookSkillLineInfo, lineIdx)
+                if okLine and IsSafeTable(lineInfo) and not lineInfo.offSpecID and not lineInfo.isGuild then
+                    local offset = SafeNumber(lineInfo.itemIndexOffset, 0)
+                    local count = SafeNumber(lineInfo.numSpellBookItems, 0)
+                    for slot = offset + 1, offset + count do
+                        local isLearnedSpell = false
+                        local spellID = nil
+                        local spellName = nil
+
+                        if C_SpellBook.GetSpellBookItemInfo then
+                            local okInfo, itemInfo = pcall(C_SpellBook.GetSpellBookItemInfo, slot, playerBank)
+                            if okInfo and IsSafeTable(itemInfo) and not itemInfo.isOffSpec then
+                                local iType = itemInfo.itemType
+                                if (itemTypeSpell ~= nil and iType == itemTypeSpell) or iType == "SPELL" then
+                                    isLearnedSpell = true
+                                end
+                                if isLearnedSpell then
+                                    if IsSafeNumber(itemInfo.spellID) then
+                                        spellID = itemInfo.spellID
+                                    elseif IsSafeNumber(itemInfo.actionID) then
+                                        spellID = itemInfo.actionID
+                                    end
+                                    if IsSafeString(itemInfo.name) then
+                                        spellName = itemInfo.name
+                                    end
+                                end
+                            end
+                        elseif C_SpellBook.GetSpellBookItemType then
+                            local okType, iType, actionID = pcall(C_SpellBook.GetSpellBookItemType, slot, playerBank)
+                            if okType and ((itemTypeSpell ~= nil and iType == itemTypeSpell) or iType == "SPELL") and iType ~= itemTypeFuture then
+                                isLearnedSpell = true
+                                if IsSafeNumber(actionID) then
+                                    spellID = actionID
+                                end
+                            end
+                        end
+
+                        if isLearnedSpell then
+                            if not spellName and C_SpellBook.GetSpellBookItemName then
+                                local okName, nm = pcall(C_SpellBook.GetSpellBookItemName, slot, playerBank)
+                                if okName and IsSafeString(nm) then
+                                    spellName = nm
+                                end
+                            end
+                            if not spellName and spellID then
+                                if C_Spell and C_Spell.GetSpellInfo then
+                                    local okS, sInfo = pcall(C_Spell.GetSpellInfo, spellID)
+                                    if okS and IsSafeTable(sInfo) and IsSafeString(sInfo.name) then
+                                        spellName = sInfo.name
+                                    end
+                                elseif GetSpellInfo then
+                                    local okS, sName = pcall(GetSpellInfo, spellID)
+                                    if okS and IsSafeString(sName) then
+                                        spellName = sName
+                                    end
+                                end
+                            end
+                            if spellName or spellID then
+                                recordSpell(spellName, spellID)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- 2. Legacy Spellbook API fallback (Classic Era)
+    if scannedCount == 0 and GetNumSpellTabs and GetSpellTabInfo then
+        local bookType = BOOKTYPE_SPELL or "spell"
+        local okTabs, numTabs = pcall(GetNumSpellTabs)
+        if okTabs and IsSafeNumber(numTabs) then
+            for tab = 1, numTabs do
+                local okTab, _, _, offset, numSpells = pcall(GetSpellTabInfo, tab)
+                if okTab and type(offset) == "number" and IsSafeNumber(numSpells) then
+                    for slot = offset + 1, offset + numSpells do
+                        local isLearnedSpell = false
+                        local spellID = nil
+                        local spellName = nil
+
+                        if GetSpellBookItemInfo then
+                            local okInfo, slotType, id = pcall(GetSpellBookItemInfo, slot, bookType)
+                            if okInfo and slotType == "SPELL" then
+                                isLearnedSpell = true
+                                if IsSafeNumber(id) then
+                                    spellID = id
+                                end
+                            end
+                        end
+
+                        if isLearnedSpell then
+                            if GetSpellBookItemName then
+                                local okName, nm = pcall(GetSpellBookItemName, slot, bookType)
+                                if okName and IsSafeString(nm) then
+                                    spellName = nm
+                                end
+                            end
+                            if not spellID and GetSpellLink then
+                                local okLink, link = pcall(GetSpellLink, slot, bookType)
+                                if okLink and IsSafeString(link) then
+                                    local sid = tonumber(string.match(link, "spell:(%d+)"))
+                                    if sid and sid > 0 then spellID = sid end
+                                end
+                            end
+                            if spellName or spellID then
+                                recordSpell(spellName, spellID)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- 3. Classic Talent Tree scan (for talent-unlocked abilities such as Lacerate, Primal Bite, Shifting Power, Feral Charge)
+    local talentScanned = 0
+    if GetNumTalentTabs and GetNumTalents and GetTalentInfo then
+        local okTabs, numTabs = pcall(GetNumTalentTabs)
+        if okTabs and IsSafeNumber(numTabs) then
+            for tab = 1, numTabs do
+                local okNum, numTalents = pcall(GetNumTalents, tab)
+                if okNum and IsSafeNumber(numTalents) then
+                    for idx = 1, numTalents do
+                        local okT, tName, _, _, _, rank = pcall(GetTalentInfo, tab, idx)
+                        if okT and IsSafeString(tName) then
+                            talentScanned = talentScanned + 1
+                            if IsSafeNumber(rank) then
+                                local okLow, low = pcall(string.lower, tName)
+                                if okLow and low then
+                                    newTalents[low] = rank
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    self.knownSpellNames = newNames
+    self.knownSpellIDs = newIDs
+    self.knownSpellNameToID = newNameToID
+    self.knownTalents = newTalents
+    self.spellbookHasData = (scannedCount > 0)
+    self.spellbookCount = scannedCount
+    self.talentsHasData = (talentScanned > 0)
+end
+
+function WildCat:IsAbilityUnlocked(barConfig)
+    if not barConfig then return true end
+
+    local info = ABILITY_UNLOCK_DATA[barConfig.id]
+    local spellNames = (info and info.spellNames) or { barConfig.name }
+    local spellIDs = info and info.spellIDs
+    local talentNames = info and info.talentNames
+
+    -- 1. Check cached spellbook names (works across all spell ranks & custom WoW Forever spell IDs)
+    for _, name in ipairs(spellNames) do
+        local low = string.lower(name)
+        if self.knownSpellNames[low] or self.castKnownSpellNames[low] then
+            return true
+        end
+    end
+
+    -- 2. Check cached spellbook IDs & direct WoW spell-known APIs
+    if spellIDs then
+        for _, sid in ipairs(spellIDs) do
+            if self.knownSpellIDs[sid] or self.castKnownSpellIDs[sid] or IsSpellKnownByAPI(sid) then
+                return true
+            end
+        end
+    end
+
+    -- 3. Check cached talent tree ranks
+    if talentNames then
+        for _, tName in ipairs(talentNames) do
+            local low = string.lower(tName)
+            if self.knownTalents[low] and self.knownTalents[low] > 0 then
+                return true
+            end
+        end
+    end
+
+    -- 4. If the spellbook was successfully read and this ability was not found, it is not unlocked
+    if self.spellbookHasData then
+        return false
+    end
+
+    -- 5. Fallback when spellbook data is unavailable: enforce WoW Forever unlock level & talent checks
+    if info then
+        local level = self.playerLevel or 1
+        if info.minLevel and level < info.minLevel then
+            return false
+        end
+        if info.requiresTalent and self.talentsHasData then
+            return false
+        end
+    end
+
+    return true
+end
+
+function WildCat:GetAbilityUnlockDescription(barConfig)
+    if not barConfig then return nil end
+    local info = ABILITY_UNLOCK_DATA[barConfig.id]
+    if not info then return nil end
+    if info.requiresTalent then
+        return string.format("Requires Feral talent (min level %d)", info.minLevel or 10)
+    elseif info.minLevel then
+        return string.format("Unlocks at level %d", info.minLevel)
+    end
+    return nil
+end
+
+local nextPlateSeq = 0
+local plateKeyByFrame = {}
+local plateKeyByToken = {}
+local plateFrameByToken = {}
+
+local function SafeUnitIsUnit(unitA, unitB)
+    if not UnitIsUnit then return false end
+    local ok, same = pcall(UnitIsUnit, unitA, unitB)
+    return ok and IsSafeTrue(same)
+end
+
+local function AssignPlateKey(unitToken, plate)
+    nextPlateSeq = nextPlateSeq + 1
+    local key = "np:" .. nextPlateSeq
+    if plate and IsSafeTableKey(plate) then
+        plateKeyByFrame[plate] = key
+    end
+    if IsSafeString(unitToken) then
+        plateKeyByToken[unitToken] = key
+        if plate and IsSafeTableKey(plate) then
+            plateFrameByToken[unitToken] = plate
+        end
+    end
+    return key
+end
+
+local function RemovePlateKey(unitToken)
+    if not IsSafeString(unitToken) then return end
+    local oldKey = plateKeyByToken[unitToken]
+    local oldFrame = plateFrameByToken[unitToken]
+    plateKeyByToken[unitToken] = nil
+    plateFrameByToken[unitToken] = nil
+    if oldFrame and IsSafeTableKey(oldFrame) and plateKeyByFrame[oldFrame] == oldKey then
+        plateKeyByFrame[oldFrame] = nil
+    end
+    if oldKey and WildCat.activeDebuffs then
+        WildCat.activeDebuffs[oldKey] = nil
+    end
+end
+
+local function GetTargetPlateKey()
+    -- 1. Direct C_NamePlate.GetNamePlateForUnit("target")
+    if C_NamePlate and C_NamePlate.GetNamePlateForUnit then
+        local ok, plate = pcall(C_NamePlate.GetNamePlateForUnit, "target")
+        if ok and plate and IsSafeTableKey(plate) then
+            local existing = plateKeyByFrame[plate]
+            if existing then
+                return existing
+            end
+            local token = IsSafeTable(plate) and IsSafeString(plate.namePlateUnitToken) and plate.namePlateUnitToken or nil
+            if token and plateKeyByToken[token] then
+                plateKeyByFrame[plate] = plateKeyByToken[token]
+                plateFrameByToken[token] = plate
+                return plateKeyByToken[token]
+            end
+            return AssignPlateKey(token, plate)
+        end
+    end
+
+    -- 2. Match against tracked active nameplate unit tokens
+    for token, key in pairs(plateKeyByToken) do
+        if SafeUnitIsUnit("target", token) then
+            return key
+        end
+    end
+
+    -- 3. Fallback: scan currently visible nameplates if created before events fired
+    if C_NamePlate and C_NamePlate.GetNamePlates then
+        local ok, plates = pcall(C_NamePlate.GetNamePlates)
+        if ok and IsSafeTable(plates) then
+            for _, plate in ipairs(plates) do
+                if IsSafeTable(plate) and IsSafeString(plate.namePlateUnitToken) then
+                    local token = plate.namePlateUnitToken
+                    if SafeUnitIsUnit("target", token) then
+                        local existing = plateKeyByToken[token] or (IsSafeTableKey(plate) and plateKeyByFrame[plate])
+                        if existing then return existing end
+                        return AssignPlateKey(token, plate)
+                    end
+                end
+            end
+        end
+    end
+
+    return nil
+end
+
+local function GetTargetKeys()
+    if not UnitExists("target") then return nil end
+
+    local keys = {}
+    local seen = {}
+    local function addKey(k)
+        if k and not seen[k] then
+            seen[k] = true
+            table.insert(keys, k)
+        end
+    end
+
+    -- 1. Real UnitGUID (when readable / non-secret)
+    if UnitGUID then
+        local ok, guid = pcall(UnitGUID, "target")
+        if ok and guid and IsSafeTableKey(guid) then
+            addKey(guid)
+        end
+    end
+
+    -- 2. Persistent NamePlate identity (survives tab-targeting even when UnitGUID is secret)
+    local plateKey = GetTargetPlateKey()
+    if plateKey then
+        addKey(plateKey)
+    end
+
+    -- 3. Boss unit tokens (boss1..boss5) for dungeon/raid bosses even when nameplates are off
+    for i = 1, 5 do
+        local bossUnit = "boss" .. i
+        if UnitExists(bossUnit) and SafeUnitIsUnit("target", bossUnit) then
+            addKey(bossUnit)
+            break
+        end
+    end
+
+    -- 4. Focus target identity
+    if UnitExists("focus") and SafeUnitIsUnit("target", "focus") then
+        addKey("focus")
+    end
+
+    -- 5. Fallback only when no persistent per-mob key is available
+    if #keys == 0 then
+        addKey("target")
+    end
+
+    return keys
+end
+
+function WildCat:GetTargetKeys()
+    return GetTargetKeys()
+end
+
+local function IsPlayerOrNilSource(src)
+    if src == nil then return true end
+    if not IsSafeString(src) then return false end
+    return src == "player"
+end
+
+local function StoreDebuffOnKeys(keys, debuffKey, entry)
+    if not keys or not debuffKey or not entry then return end
+    for _, k in ipairs(keys) do
+        if not WildCat.activeDebuffs[k] then
+            WildCat.activeDebuffs[k] = {}
+        end
+        WildCat.activeDebuffs[k][debuffKey] = entry
+    end
+end
+
+local function ClearDebuffsOnKeys(keys)
+    if not keys or not WildCat.activeDebuffs then return end
+    for _, k in ipairs(keys) do
+        WildCat.activeDebuffs[k] = nil
+    end
 end
 
 -- Known abilities and their base cooldowns for instant, taint-proof event tracking
@@ -524,13 +1107,6 @@ local KNOWN_DEBUFFS = {
         aliases = { ["faerie fire (feral)"] = true },
         spellIDs = { [770] = true, [778] = true, [9749] = true, [9907] = true, [16857] = true, [17390] = true, [17391] = true, [17392] = true },
     },
-    ["faerie fire (feral)"] = {
-        name = "Faerie Fire",
-        duration = 40.0,
-        maxStacks = 1,
-        aliases = { ["faerie fire"] = true },
-        spellIDs = { [16857] = true, [17390] = true, [17391] = true, [17392] = true },
-    },
     ["lacerate"] = {
         name = "Lacerate",
         duration = 15.0,
@@ -541,6 +1117,8 @@ local KNOWN_DEBUFFS = {
         name = "Demoralizing Roar",
         duration = 30.0,
         maxStacks = 1,
+        ignoreTarget = true,
+        resetOnLeaveCombat = true,
         spellIDs = { [99] = true, [1735] = true, [9490] = true, [9747] = true, [9898] = true },
     },
 }
@@ -570,20 +1148,40 @@ local function GetCanonicalDebuffName(rawNameOrID)
 end
 
 function WildCat:FindTargetDebuff(spellName)
-    if not UnitExists("target") then return nil end
-
     local now = GetTime()
-    local targetKey = GetTargetKey()
+    local debuffKey, debuffInfo = GetCanonicalDebuffName(spellName)
 
-    -- 1. Check event-tracked debuffs FIRST (100% immune to secret values & taint)
-    if targetKey and self.activeDebuffs and self.activeDebuffs[targetKey] then
-        local debuffKey = GetCanonicalDebuffName(spellName)
-        if debuffKey and self.activeDebuffs[targetKey][debuffKey] then
-            local debuff = self.activeDebuffs[targetKey][debuffKey]
+    -- 0. Global / AoE cast-based debuffs (e.g. Demoralizing Roar): ignore target changes, reset on leaving combat
+    if debuffKey and debuffInfo and debuffInfo.ignoreTarget then
+        if self.activeGlobalDebuffs and self.activeGlobalDebuffs[debuffKey] then
+            local debuff = self.activeGlobalDebuffs[debuffKey]
             if debuff.expirationTime and debuff.expirationTime > now then
                 return debuff.duration, debuff.expirationTime, debuff.count, debuff.icon
             else
-                self.activeDebuffs[targetKey][debuffKey] = nil
+                self.activeGlobalDebuffs[debuffKey] = nil
+            end
+        end
+        return nil
+    end
+
+    if not UnitExists("target") then return nil end
+
+    local targetKeys = GetTargetKeys()
+
+    -- 1. Check event-tracked debuffs FIRST (100% immune to secret values & taint)
+    if targetKeys and debuffKey and self.activeDebuffs then
+        for _, key in ipairs(targetKeys) do
+            if self.activeDebuffs[key] and self.activeDebuffs[key][debuffKey] then
+                local debuff = self.activeDebuffs[key][debuffKey]
+                if debuff.expirationTime and debuff.expirationTime > now then
+                    -- Mirror onto all active keys for this target (e.g., GUID + newly appeared NamePlate)
+                    if #targetKeys > 1 then
+                        StoreDebuffOnKeys(targetKeys, debuffKey, debuff)
+                    end
+                    return debuff.duration, debuff.expirationTime, debuff.count, debuff.icon
+                else
+                    self.activeDebuffs[key][debuffKey] = nil
+                end
             end
         end
     end
@@ -595,23 +1193,19 @@ function WildCat:FindTargetDebuff(spellName)
             if okIDs and IsSafeTable(instanceIDs) then
                 for _, instanceID in ipairs(instanceIDs) do
                     local okData, aura = pcall(C_UnitAuras.GetAuraDataByAuraInstanceID, "target", instanceID)
-                    if okData and IsSafeTable(aura) and (aura.sourceUnit == "player" or aura.sourceUnit == nil) and spellNameMatches(aura.name, spellName) then
+                    if okData and IsSafeTable(aura) and IsPlayerOrNilSource(aura.sourceUnit) and spellNameMatches(aura.name, spellName) then
                         local d = aura.duration
                         local exp = aura.expirationTime
                         if IsSafeNumber(d) and IsSafeNumber(exp) and exp > now then
                             local count = SafeNumber(aura.applications or aura.charges, 1)
-                            if targetKey then
-                                local k = GetCanonicalDebuffName(spellName)
-                                if k then
-                                    if not self.activeDebuffs[targetKey] then self.activeDebuffs[targetKey] = {} end
-                                    self.activeDebuffs[targetKey][k] = {
-                                        start = exp - d,
-                                        duration = d,
-                                        expirationTime = exp,
-                                        count = count,
-                                        icon = aura.icon,
-                                    }
-                                end
+                            if targetKeys and debuffKey then
+                                StoreDebuffOnKeys(targetKeys, debuffKey, {
+                                    start = exp - d,
+                                    duration = d,
+                                    expirationTime = exp,
+                                    count = count,
+                                    icon = aura.icon,
+                                })
                             end
                             return d, exp, count, aura.icon
                         end
@@ -624,23 +1218,19 @@ function WildCat:FindTargetDebuff(spellName)
             for i = 1, 40 do
                 local ok, aura = pcall(C_UnitAuras.GetDebuffDataByIndex, "target", i)
                 if not ok or not aura then break end
-                if IsSafeTable(aura) and (aura.sourceUnit == "player" or aura.sourceUnit == nil) and spellNameMatches(aura.name, spellName) then
+                if IsSafeTable(aura) and IsPlayerOrNilSource(aura.sourceUnit) and spellNameMatches(aura.name, spellName) then
                     local d = aura.duration
                     local exp = aura.expirationTime
                     if IsSafeNumber(d) and IsSafeNumber(exp) and exp > now then
                         local count = SafeNumber(aura.applications or aura.charges, 1)
-                        if targetKey then
-                            local k = GetCanonicalDebuffName(spellName)
-                            if k then
-                                if not self.activeDebuffs[targetKey] then self.activeDebuffs[targetKey] = {} end
-                                self.activeDebuffs[targetKey][k] = {
-                                    start = exp - d,
-                                    duration = d,
-                                    expirationTime = exp,
-                                    count = count,
-                                    icon = aura.icon,
-                                }
-                            end
+                        if targetKeys and debuffKey then
+                            StoreDebuffOnKeys(targetKeys, debuffKey, {
+                                start = exp - d,
+                                duration = d,
+                                expirationTime = exp,
+                                count = count,
+                                icon = aura.icon,
+                            })
                         end
                         return d, exp, count, aura.icon
                     end
@@ -661,21 +1251,17 @@ function WildCat:FindTargetDebuff(spellName)
             end
             if not ok or not name then break end
 
-            if (unitCaster == "player" or unitCaster == nil) and spellNameMatches(name, spellName) then
+            if IsPlayerOrNilSource(unitCaster) and spellNameMatches(name, spellName) then
                 if IsSafeNumber(duration) and IsSafeNumber(expirationTime) and expirationTime > now then
                     local cnt = SafeNumber(count, 1)
-                    if targetKey then
-                        local k = GetCanonicalDebuffName(spellName)
-                        if k then
-                            if not self.activeDebuffs[targetKey] then self.activeDebuffs[targetKey] = {} end
-                            self.activeDebuffs[targetKey][k] = {
-                                start = expirationTime - duration,
-                                duration = duration,
-                                expirationTime = expirationTime,
-                                count = cnt,
-                                icon = icon,
-                            }
-                        end
+                    if targetKeys and debuffKey then
+                        StoreDebuffOnKeys(targetKeys, debuffKey, {
+                            start = expirationTime - duration,
+                            duration = duration,
+                            expirationTime = expirationTime,
+                            count = cnt,
+                            icon = icon,
+                        })
                     end
                     return duration, expirationTime, cnt, icon
                 end
@@ -693,6 +1279,13 @@ end
 function WildCat:GetCurrentForm()
     local _, class = UnitClass("player")
     if class ~= "DRUID" then return nil end
+
+    if GetNumShapeshiftForms then
+        local numForms = GetNumShapeshiftForms()
+        if not numForms or numForms == 0 then
+            return nil -- Fresh druid with no shapeshift forms unlocked yet
+        end
+    end
 
     local formIndex = GetShapeshiftForm()
     if not formIndex or formIndex == 0 then
@@ -999,7 +1592,8 @@ function WildCat:UpdateLayout()
     self.comboFrame:SetSize(WildCatDB.barWidth, 24)
     self.powerBar:SetSize(WildCatDB.barWidth, WildCatDB.powerHeight)
 
-    local isCat = (self.currentForm == "CAT" or (self.isTestMode and self.previewForm ~= "BEAR"))
+    local isPreviewBear = self.previewForm and string.lower(self.previewForm) == "bear"
+    local isCat = (self.currentForm == "CAT" or (self.isTestMode and not isPreviewBear))
     if isCat then
         self.comboFrame:Show()
         self.powerBar:SetPoint("TOP", self.comboFrame, "BOTTOM", 0, -2)
@@ -1074,7 +1668,8 @@ end
 --------------------------------------------------------------------------------
 
 function WildCat:UpdatePowerBar()
-    local isCat = (self.currentForm == "CAT" or (self.isTestMode and self.previewForm ~= "BEAR"))
+    local isPreviewBear = self.previewForm and string.lower(self.previewForm) == "bear"
+    local isCat = (self.currentForm == "CAT" or (self.isTestMode and not isPreviewBear))
     local powerType = isCat and ((Enum and Enum.PowerType and Enum.PowerType.Energy) or 3)
                             or  ((Enum and Enum.PowerType and Enum.PowerType.Rage) or 1)
 
@@ -1134,17 +1729,36 @@ local function getRampedSaturationColor(baseR, baseG, baseB, progress)
 end
 
 function WildCat:UpdateBars()
-    local formKey = (self.currentForm == "CAT") and "cat" or "bear"
-    if self.isTestMode and self.previewForm then
-        formKey = self.previewForm
+    local formKey
+    if self.isTestMode then
+        local pf = self.previewForm and string.lower(self.previewForm)
+        if pf == "cat" or pf == "bear" then
+            formKey = pf
+        else
+            formKey = (self.currentForm == "BEAR") and "bear" or "cat"
+        end
+    elseif self.currentForm == "CAT" then
+        formKey = "cat"
+    elseif self.currentForm == "BEAR" then
+        formKey = "bear"
+    else
+        -- Not in Cat or Bear form and not in test mode: ensure bars and frame stay hidden
+        for i = 1, #self.barFrames do
+            self.barFrames[i]:Hide()
+        end
+        if self:IsShown() then
+            self:Hide()
+        end
+        return
     end
 
     local barList = WildCatDB.bars[formKey] or {}
+    local hideUnlearned = (WildCatDB.hideUnlearned ~= false)
     local activeIndex = 0
     local now = GetTime()
 
     for _, barConfig in ipairs(barList) do
-        if barConfig.enabled then
+        if barConfig.enabled and (self.isTestMode or not hideUnlearned or self:IsAbilityUnlocked(barConfig)) then
             activeIndex = activeIndex + 1
             local bar = self.barFrames[activeIndex]
             if not bar then break end
@@ -1282,14 +1896,14 @@ WildCat:SetScript("OnUpdate", function(self, elapsed)
         updateTimer = 0
 
         if not self.isTestMode and not self.currentForm then
+            if self:IsShown() then
+                self:Hide()
+            end
             return
         end
 
         if UnitExists("target") and UnitIsDead("target") then
-            local targetKey = GetTargetKey()
-            if targetKey and self.activeDebuffs[targetKey] then
-                self.activeDebuffs[targetKey] = nil
-            end
+            ClearDebuffsOnKeys(GetTargetKeys())
         end
 
         self:UpdateAlpha(false)
@@ -1299,20 +1913,29 @@ WildCat:SetScript("OnUpdate", function(self, elapsed)
     end
 end)
 
-function WildCat:CheckFormChange()
+function WildCat:CheckFormChange(force)
     local newForm = self:GetCurrentForm()
-    if newForm ~= self.currentForm then
-        self.currentForm = newForm
-        if not self.currentForm and not self.isTestMode then
+    local formChanged = (newForm ~= self.currentForm)
+    self.currentForm = newForm
+
+    if not self.currentForm and not self.isTestMode then
+        if self:IsShown() then
             self:Hide()
-        else
-            self:Show()
-            self:UpdateAlpha(true)
-            self:UpdateLayout()
-            self:UpdateComboPoints()
-            self:UpdatePowerBar()
-            self:UpdateBars()
         end
+        return
+    end
+
+    local wasHidden = not self:IsShown()
+    if wasHidden then
+        self:Show()
+    end
+
+    if formChanged or force or wasHidden then
+        self:UpdateAlpha(true)
+        self:UpdateLayout()
+        self:UpdateComboPoints()
+        self:UpdatePowerBar()
+        self:UpdateBars()
     end
 end
 
@@ -1331,67 +1954,164 @@ WildCat:RegisterEvent("SPELL_UPDATE_COOLDOWN")
 WildCat:RegisterEvent("ACTIONBAR_UPDATE_COOLDOWN")
 WildCat:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
 
+-- Safely register spell/talent/level events across client versions (avoiding unknown-event errors)
+for _, optionalEvent in ipairs({
+    "SPELLS_CHANGED",
+    "PLAYER_LEVEL_UP",
+    "LEARNED_SPELL_IN_SKILL_LINE",
+    "LEARNED_SPELL_IN_TAB",
+    "PLAYER_TALENT_UPDATE",
+    "CHARACTER_POINTS_CHANGED",
+    "ACTIVE_TALENT_GROUP_CHANGED",
+    "TRAIT_CONFIG_UPDATED",
+    "NAME_PLATE_UNIT_ADDED",
+    "NAME_PLATE_UNIT_REMOVED",
+    "PLAYER_FOCUS_CHANGED",
+}) do
+    pcall(WildCat.RegisterEvent, WildCat, optionalEvent)
+end
+
 WildCat:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5)
     if event == "ADDON_LOADED" and arg1 == ADDON_NAME then
         WildCatDB = deepMergeDefaults(WildCatDB or {}, DEFAULT_CONFIG)
+        WildCatDB.isUnlocked = false
+        self.isTestMode = false
         if not WildCatDB.frameHeight or WildCatDB.frameHeight > 250 then
             WildCatDB.frameHeight = 150
         end
         self:InitializeFrames()
-        self:UpdateLayout()
-        self:UpdateAlpha(true)
+        self:Hide()
+        self:RefreshKnownSpells()
+        self:CheckFormChange(true)
 
     elseif event == "PLAYER_LOGIN" or event == "PLAYER_ENTERING_WORLD" then
-        self:CheckFormChange()
-        self:UpdateAlpha(true)
+        self:RefreshKnownSpells()
+        self:CheckFormChange(true)
+
+    elseif event == "SPELLS_CHANGED"
+        or event == "PLAYER_LEVEL_UP"
+        or event == "LEARNED_SPELL_IN_SKILL_LINE"
+        or event == "LEARNED_SPELL_IN_TAB"
+        or event == "PLAYER_TALENT_UPDATE"
+        or event == "CHARACTER_POINTS_CHANGED"
+        or event == "ACTIVE_TALENT_GROUP_CHANGED"
+        or event == "TRAIT_CONFIG_UPDATED" then
+        local overrideLevel = (event == "PLAYER_LEVEL_UP") and tonumber(arg1) or nil
+        local isTalentChange = (event == "PLAYER_TALENT_UPDATE"
+            or event == "CHARACTER_POINTS_CHANGED"
+            or event == "ACTIVE_TALENT_GROUP_CHANGED"
+            or event == "TRAIT_CONFIG_UPDATED")
+        self:RefreshKnownSpells(overrideLevel, isTalentChange)
+        self:CheckFormChange(true)
+        if self.RefreshConfigBarList then
+            self:RefreshConfigBarList()
+        end
 
     elseif event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
-        self:UpdateAlpha(false)
-        if event == "PLAYER_REGEN_ENABLED" and self.activeDebuffs then
-            local now = GetTime()
-            for guid, list in pairs(self.activeDebuffs) do
-                for k, d in pairs(list) do
-                    if not d.expirationTime or d.expirationTime <= now then
-                        list[k] = nil
+        if self.currentForm or self.isTestMode then
+            self:UpdateAlpha(false)
+        elseif self:IsShown() then
+            self:Hide()
+        end
+        if event == "PLAYER_REGEN_ENABLED" then
+            if self.activeGlobalDebuffs then
+                for k in pairs(self.activeGlobalDebuffs) do
+                    local info = KNOWN_DEBUFFS[k]
+                    if not info or info.resetOnLeaveCombat then
+                        self.activeGlobalDebuffs[k] = nil
                     end
                 end
-                if not next(list) then
-                    self.activeDebuffs[guid] = nil
+            end
+            if self.activeDebuffs then
+                local now = GetTime()
+                for guid, list in pairs(self.activeDebuffs) do
+                    for k, d in pairs(list) do
+                        if not d.expirationTime or d.expirationTime <= now then
+                            list[k] = nil
+                        end
+                    end
+                    if not next(list) then
+                        self.activeDebuffs[guid] = nil
+                    end
                 end
+            end
+            if self.currentForm or self.isTestMode then
+                self:UpdateBars()
             end
         end
 
     elseif event == "UPDATE_SHAPESHIFT_FORM" or event == "UPDATE_SHAPESHIFT_FORMS" then
         self:CheckFormChange()
 
+    elseif event == "NAME_PLATE_UNIT_ADDED" and arg1 then
+        local plate = nil
+        if C_NamePlate and C_NamePlate.GetNamePlateForUnit then
+            local ok, p = pcall(C_NamePlate.GetNamePlateForUnit, arg1)
+            if ok and p and IsSafeTableKey(p) then
+                plate = p
+            end
+        end
+        local newKey = AssignPlateKey(arg1, plate)
+        -- If this newly appeared nameplate belongs to our current target, carry over any debuffs already tracked on it
+        if newKey and UnitExists("target") and SafeUnitIsUnit("target", arg1) and self.activeDebuffs then
+            local existingKeys = GetTargetKeys()
+            if existingKeys then
+                for _, k in ipairs(existingKeys) do
+                    if k ~= newKey and self.activeDebuffs[k] then
+                        if not self.activeDebuffs[newKey] then self.activeDebuffs[newKey] = {} end
+                        for dKey, dVal in pairs(self.activeDebuffs[k]) do
+                            if not self.activeDebuffs[newKey][dKey] then
+                                self.activeDebuffs[newKey][dKey] = dVal
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+    elseif event == "NAME_PLATE_UNIT_REMOVED" and arg1 then
+        RemovePlateKey(arg1)
+
+    elseif event == "PLAYER_FOCUS_CHANGED" then
+        if self.activeDebuffs then
+            self.activeDebuffs["focus"] = nil
+        end
+
     elseif event == "PLAYER_TARGET_CHANGED" then
         if self.activeDebuffs then
             self.activeDebuffs["target"] = nil
         end
         if UnitExists("target") and UnitIsDead("target") then
-            local targetKey = GetTargetKey()
-            if targetKey and self.activeDebuffs[targetKey] then
-                self.activeDebuffs[targetKey] = nil
-            end
+            ClearDebuffsOnKeys(GetTargetKeys())
         end
-        self:UpdateComboPoints()
-        self:UpdateBars()
+        if self.currentForm or self.isTestMode then
+            self:UpdateComboPoints()
+            self:UpdateBars()
+        end
 
     elseif event == "UNIT_AURA" and arg1 == "target" then
-        self:UpdateBars()
+        if self.currentForm or self.isTestMode then
+            self:UpdateBars()
+        end
 
     elseif event == "UNIT_POWER_UPDATE" and arg1 == "player" then
-        if arg2 == "COMBO_POINTS" then
-            self:UpdateComboPoints()
-        elseif arg2 == "ENERGY" or arg2 == "RAGE" then
-            self:UpdatePowerBar()
+        if self.currentForm or self.isTestMode then
+            if arg2 == "COMBO_POINTS" then
+                self:UpdateComboPoints()
+            elseif arg2 == "ENERGY" or arg2 == "RAGE" then
+                self:UpdatePowerBar()
+            end
         end
 
     elseif event == "UNIT_MAXPOWER" and arg1 == "player" then
-        self:UpdatePowerBar()
+        if self.currentForm or self.isTestMode then
+            self:UpdatePowerBar()
+        end
 
     elseif event == "SPELL_UPDATE_COOLDOWN" or event == "ACTIONBAR_UPDATE_COOLDOWN" then
-        self:UpdateBars()
+        if self.currentForm or self.isTestMode then
+            self:UpdateBars()
+        end
 
     elseif event == "UNIT_SPELLCAST_SUCCEEDED" and arg1 == "player" then
         local spellID, spellName
@@ -1425,6 +2145,17 @@ WildCat:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5)
             end
         end
 
+        -- Record cast spell as known in case a custom spell wasn't exposed by spellbook APIs
+        if spellID then
+            self.castKnownSpellIDs[spellID] = true
+        end
+        if spellName and IsSafeString(spellName) then
+            local okLow, low = pcall(string.lower, spellName)
+            if okLow and low then
+                self.castKnownSpellNames[low] = true
+            end
+        end
+
         local matchedEntry = nil
         if spellID and KNOWN_SPELL_IDS[spellID] then
             matchedEntry = KNOWN_SPELL_IDS[spellID]
@@ -1446,40 +2177,60 @@ WildCat:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5)
             if matchedEntry.id then
                 spellIDCache[matchedEntry.name] = matchedEntry.id
             end
-            self:UpdateBars()
+            if self.currentForm or self.isTestMode then
+                self:UpdateBars()
+            end
         end
 
-        -- Check if this cast applies a debuff on the target
-        local targetKey = GetTargetKey()
-        if targetKey and not UnitIsDead("target") and UnitCanAttack("player", "target") then
-            local debuffKey, debuffInfo = nil, nil
-            if spellID then
-                debuffKey, debuffInfo = GetCanonicalDebuffName(spellID)
+        -- Check if this cast applies a debuff (global/AoE or target-specific)
+        local debuffKey, debuffInfo = nil, nil
+        if spellID then
+            debuffKey, debuffInfo = GetCanonicalDebuffName(spellID)
+        end
+        if not debuffKey and spellName then
+            debuffKey, debuffInfo = GetCanonicalDebuffName(spellName)
+        end
+        if debuffKey and debuffInfo then
+            if spellID and debuffInfo.spellIDs then
+                debuffInfo.spellIDs[spellID] = true
             end
-            if not debuffKey and spellName then
-                debuffKey, debuffInfo = GetCanonicalDebuffName(spellName)
-            end
-            if debuffKey and debuffInfo then
-                if spellID and debuffInfo.spellIDs then
-                    debuffInfo.spellIDs[spellID] = true
-                end
-                local now = GetTime()
-                if not self.activeDebuffs[targetKey] then
-                    self.activeDebuffs[targetKey] = {}
-                end
-                local cur = self.activeDebuffs[targetKey][debuffKey]
-                local count = 1
-                if debuffInfo.maxStacks and debuffInfo.maxStacks > 1 and cur and (cur.expirationTime > now) then
-                    count = math.min(debuffInfo.maxStacks, cur.count + 1)
-                end
-                self.activeDebuffs[targetKey][debuffKey] = {
+            local now = GetTime()
+            if debuffInfo.ignoreTarget then
+                self.activeGlobalDebuffs[debuffKey] = {
                     start = now,
                     duration = debuffInfo.duration,
                     expirationTime = now + debuffInfo.duration,
-                    count = count,
+                    count = 1,
                     icon = WildCat:GetSpellIcon(debuffInfo.name),
                 }
-                self:UpdateBars()
+                if self.currentForm or self.isTestMode then
+                    self:UpdateBars()
+                end
+            else
+                local targetKeys = GetTargetKeys()
+                if targetKeys and not UnitIsDead("target") and UnitCanAttack("player", "target") then
+                    local cur = nil
+                    for _, k in ipairs(targetKeys) do
+                        if self.activeDebuffs[k] and self.activeDebuffs[k][debuffKey] then
+                            cur = self.activeDebuffs[k][debuffKey]
+                            break
+                        end
+                    end
+                    local count = 1
+                    if debuffInfo.maxStacks and debuffInfo.maxStacks > 1 and cur and (cur.expirationTime > now) then
+                        count = math.min(debuffInfo.maxStacks, cur.count + 1)
+                    end
+                    StoreDebuffOnKeys(targetKeys, debuffKey, {
+                        start = now,
+                        duration = debuffInfo.duration,
+                        expirationTime = now + debuffInfo.duration,
+                        count = count,
+                        icon = WildCat:GetSpellIcon(debuffInfo.name),
+                    })
+                    if self.currentForm or self.isTestMode then
+                        self:UpdateBars()
+                    end
+                end
             end
         end
     end
@@ -1503,8 +2254,10 @@ function WildCat:SetUnlocked(unlocked)
         DEFAULT_CHAT_FRAME:AddMessage("|cFFFF7D0AWildCat:|r Unlocked. Drag the frame to reposition. Type |cFFFFD100/wc lock|r when done.")
     else
         self.dragOverlay:Hide()
-        self:CheckFormChange()
-        self:UpdateAlpha(true)
+        self:CheckFormChange(true)
+        if self.currentForm then
+            self:UpdateAlpha(true)
+        end
         DEFAULT_CHAT_FRAME:AddMessage("|cFFFF7D0AWildCat:|r Locked.")
     end
 end

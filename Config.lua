@@ -117,7 +117,7 @@ local function createCheckbox(name, parent, label, checked, onChange)
     _G[name .. "Text"]:SetText(label)
     _G[name .. "Text"]:SetFontObject("GameFontHighlightSmall")
     cb:SetScript("OnClick", function(self)
-        onChange(self:GetChecked())
+        onChange(not not self:GetChecked())
     end)
     return cb
 end
@@ -198,6 +198,12 @@ local powerTextCb = createCheckbox("WildCatPowerTextCb", configFrame, "Show nume
 end)
 powerTextCb:SetPoint("TOPLEFT", xSlider, "BOTTOMLEFT", -4, -14)
 
+local hideUnlearnedCb = createCheckbox("WildCatHideUnlearnedCb", configFrame, "Hide abilities not yet unlocked", true, function(checked)
+    WildCatDB.hideUnlearned = checked
+    WildCat:UpdateBars()
+end)
+hideUnlearnedCb:SetPoint("LEFT", powerTextCb, "LEFT", 240, 0)
+
 function WildCat:SyncConfigSliders()
     if not WildCatDB then return end
     if widthSlider then widthSlider:SetValue(WildCatDB.barWidth) end
@@ -214,6 +220,7 @@ function WildCat:SyncConfigSliders()
         outOfCombatAlphaSlider:SetValue(math.floor(WildCatDB.outOfCombatAlpha * 100 + 0.5))
     end
     if powerTextCb then powerTextCb:SetChecked(WildCatDB.showPowerText) end
+    if hideUnlearnedCb then hideUnlearnedCb:SetChecked(WildCatDB.hideUnlearned ~= false) end
     updateLockBtnText()
 end
 
@@ -388,18 +395,51 @@ local function refreshBarList()
         row:SetPoint("TOPLEFT", scrollContent, "TOPLEFT", 4, -((index - 1) * (rowHeight + 2)))
         row.icon:SetTexture(WildCat:GetSpellIcon(barCfg.name))
 
+        local isUnlocked = WildCat:IsAbilityUnlocked(barCfg)
+        if row.icon.SetDesaturated then
+            row.icon:SetDesaturated(not isUnlocked)
+        end
+        row.icon:SetAlpha(isUnlocked and 1.0 or 0.45)
+
         local badge = TYPE_BADGES[barCfg.type] or ""
-        row.label:SetText(string.format("%s %s", barCfg.name, badge))
+        if isUnlocked then
+            row.label:SetText(string.format("%s %s", barCfg.name, badge))
+        else
+            row.label:SetText(string.format("|cFF888888%s|r %s", barCfg.name, badge))
+        end
+
+        row:EnableMouse(true)
+        row:SetScript("OnEnter", function(self)
+            if GameTooltip then
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:SetText(barCfg.name, 1, 1, 1)
+                local unlockDesc = WildCat:GetAbilityUnlockDescription(barCfg)
+                if unlockDesc then
+                    GameTooltip:AddLine(unlockDesc, 0.85, 0.85, 0.85)
+                end
+                if isUnlocked then
+                    GameTooltip:AddLine("Status: Unlocked", 0.2, 0.9, 0.2)
+                else
+                    GameTooltip:AddLine("Status: Not yet unlocked (hidden in combat)", 1.0, 0.4, 0.4)
+                end
+                GameTooltip:Show()
+            end
+        end)
+        row:SetScript("OnLeave", function()
+            if GameTooltip then
+                GameTooltip:Hide()
+            end
+        end)
 
         row.enableCb:SetChecked(barCfg.enabled)
         row.enableCb:SetScript("OnClick", function(self)
-            barCfg.enabled = self:GetChecked()
+            barCfg.enabled = not not self:GetChecked()
             WildCat:UpdateBars()
         end)
 
         row.hideInactiveCb:SetChecked(barCfg.hideWhenInactive or false)
         row.hideInactiveCb:SetScript("OnClick", function(self)
-            barCfg.hideWhenInactive = self:GetChecked()
+            barCfg.hideWhenInactive = not not self:GetChecked()
             WildCat:UpdateBars()
         end)
 
@@ -447,6 +487,12 @@ local function refreshBarList()
     scrollContent:SetHeight(#list * (rowHeight + 2) + 10)
 end
 
+function WildCat:RefreshConfigBarList()
+    if configFrame and configFrame:IsShown() then
+        refreshBarList()
+    end
+end
+
 local function updateTabStyles()
     if activeConfigForm == "cat" then
         catTabBtn:LockHighlight()
@@ -462,16 +508,22 @@ catTabBtn:SetScript("OnClick", function()
     activeConfigForm = "cat"
     WildCat.previewForm = "cat"
     updateTabStyles()
-    WildCat:UpdateLayout()
-    WildCat:UpdateBars()
+    if WildCat.isTestMode then
+        WildCat:UpdateLayout()
+        WildCat:UpdatePowerBar()
+        WildCat:UpdateBars()
+    end
 end)
 
 bearTabBtn:SetScript("OnClick", function()
     activeConfigForm = "bear"
     WildCat.previewForm = "bear"
     updateTabStyles()
-    WildCat:UpdateLayout()
-    WildCat:UpdateBars()
+    if WildCat.isTestMode then
+        WildCat:UpdateLayout()
+        WildCat:UpdatePowerBar()
+        WildCat:UpdateBars()
+    end
 end)
 
 -- Bottom Reset Button
@@ -485,6 +537,9 @@ resetBtn:SetScript("OnClick", function()
 end)
 
 configFrame:SetScript("OnShow", function()
+    if WildCat.RefreshKnownSpells then
+        WildCat:RefreshKnownSpells()
+    end
     WildCat:SyncConfigSliders()
     updateTabStyles()
 end)
@@ -515,15 +570,38 @@ SlashCmdList["WILDCAT"] = function(msg)
         DEFAULT_CHAT_FRAME:AddMessage("|cFFFF7D0AWildCat:|r Configuration reset. Reloading UI...")
         ReloadUI()
     elseif cmd == "debug" then
+        WildCat:RefreshKnownSpells()
         local form = WildCat:GetCurrentForm() or "None"
         local inCombat = InCombatLockdown() and "Yes" or "No"
+        local isShown = WildCat:IsShown() and "Yes" or "No"
+        local hideUnlearned = (WildCatDB and WildCatDB.hideUnlearned ~= false) and "Yes" or "No"
         local spStart, spDur = WildCat:GetSpellCooldownInfo("Shifting Power")
         local pbStart, pbDur = WildCat:GetSpellCooldownInfo("Primal Bite")
         local spID = WildCat:ResolveSpellID("Shifting Power") or "Unknown"
         DEFAULT_CHAT_FRAME:AddMessage("|cFFFF7D0AWildCat Debug Info:|r")
-        DEFAULT_CHAT_FRAME:AddMessage(string.format("  Form: |cFFFFD100%s|r | InCombat: |cFFFFD100%s|r | Alpha: |cFFFFD100%.2f|r", form, inCombat, WildCat:GetAlpha()))
+        DEFAULT_CHAT_FRAME:AddMessage(string.format("  Level: |cFFFFD100%d|r | Form: |cFFFFD100%s|r | Frame Shown: |cFFFFD100%s|r | InCombat: |cFFFFD100%s|r | Alpha: |cFFFFD100%.2f|r", WildCat.playerLevel or 1, form, isShown, inCombat, WildCat:GetAlpha()))
+        DEFAULT_CHAT_FRAME:AddMessage(string.format("  HideUnlearned: |cFFFFD100%s|r | Spellbook Spells: |cFFFFD100%d|r | Talents Read: |cFFFFD100%s|r", hideUnlearned, WildCat.spellbookCount or 0, WildCat.talentsHasData and "Yes" or "No"))
+        local targetKeys = WildCat.GetTargetKeys and WildCat:GetTargetKeys() or nil
+        local targetKeyStr = (targetKeys and #targetKeys > 0) and table.concat(targetKeys, ", ") or "No Target"
+        DEFAULT_CHAT_FRAME:AddMessage(string.format("  Target Keys: |cFFFFD100%s|r", targetKeyStr))
         DEFAULT_CHAT_FRAME:AddMessage(string.format("  Shifting Power: SpellID=|cFFFFD100%s|r, CD: Start=%.1f, Dur=%.1f", tostring(spID), spStart or 0, spDur or 0))
         DEFAULT_CHAT_FRAME:AddMessage(string.format("  Primal Bite: CD: Start=%.1f, Dur=%.1f", pbStart or 0, pbDur or 0))
+        if WildCatDB and WildCatDB.bars then
+            local formsToCheck = (form == "CAT") and { "cat" } or ((form == "BEAR") and { "bear" } or { "cat", "bear" })
+            for _, fKey in ipairs(formsToCheck) do
+                local unlockedList, lockedList = {}, {}
+                for _, barCfg in ipairs(WildCatDB.bars[fKey] or {}) do
+                    if barCfg.enabled then
+                        if WildCat:IsAbilityUnlocked(barCfg) then
+                            table.insert(unlockedList, barCfg.name)
+                        else
+                            table.insert(lockedList, barCfg.name)
+                        end
+                    end
+                end
+                DEFAULT_CHAT_FRAME:AddMessage(string.format("  [%s] Unlocked: |cFF40FF40%s|r | Locked: |cFFFF6060%s|r", string.upper(fKey), (#unlockedList > 0 and table.concat(unlockedList, ", ") or "None"), (#lockedList > 0 and table.concat(lockedList, ", ") or "None")))
+            end
+        end
     else
         DEFAULT_CHAT_FRAME:AddMessage("|cFFFF7D0AWildCat Commands:|r")
         DEFAULT_CHAT_FRAME:AddMessage("  |cFFFFD100/wc|r or |cFFFFD100/wildcat|r - Toggle settings panel")
