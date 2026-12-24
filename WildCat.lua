@@ -1,7 +1,7 @@
 --[[
     WildCat - Feral Druid Bar & Resource Tracker for World of Warcraft: Forever
     Author: Eremite
-    Version: 1.0.1
+    Version: 1.0.2
 ]]
 
 -- Only load for Druids
@@ -205,6 +205,7 @@ WildCat.currentForm = nil -- "CAT", "BEAR", or nil
 WildCat.isTestMode = false
 WildCat.barFrames = {}
 WildCat.comboCircles = {}
+WildCat.lacerateDots = {}
 WildCat.knownSpellNames = {}
 WildCat.knownSpellIDs = {}
 WildCat.knownSpellNameToID = {}
@@ -1473,6 +1474,38 @@ function WildCat:InitializeFrames()
         self.comboCircles[cfg.idx] = c
     end
 
+    -- Lacerate Stack Bar Container (Top of Frame, Bear Form Only)
+    -- 5 grey rectangles spanning the width of the Rage bar (~half its height) with crisp separators,
+    -- turning red from left to right with each stack of Lacerate (1..5)
+    local lacerateFrame = CreateFrame("Frame", "WildCatLacerateFrame", self)
+    local initSegHeight = math.max(4, math.floor((WildCatDB.powerHeight or 10) * 0.5 + 0.5))
+    lacerateFrame:SetSize(WildCatDB.barWidth, initSegHeight)
+    lacerateFrame:SetPoint("TOP", self, "TOP", 0, 0)
+    lacerateFrame:Hide()
+
+    -- Dark backing behind gaps so separators between rectangles stay crisp over any background
+    local lacerateBg = lacerateFrame:CreateTexture(nil, "BACKGROUND")
+    lacerateBg:SetAllPoints(lacerateFrame)
+    lacerateBg:SetTexture(TEXTURE_BAR_BG)
+    lacerateBg:SetVertexColor(0.06, 0.06, 0.08, 0.85)
+    lacerateFrame.bg = lacerateBg
+    self.lacerateFrame = lacerateFrame
+
+    self.lacerateDots = {}
+    for idx = 1, 5 do
+        local seg = CreateFrame("Frame", nil, lacerateFrame)
+        seg:SetSize(40, initSegHeight)
+
+        local fill = seg:CreateTexture(nil, "ARTWORK")
+        fill:SetAllPoints(seg)
+        fill:SetTexture(TEXTURE_BAR_FILL)
+        fill:SetVertexColor(0.38, 0.38, 0.42, 0.85)
+        seg.fill = fill
+
+        seg.stackIndex = idx
+        self.lacerateDots[idx] = seg
+    end
+
     -- Thinner Power Bar (Rage in Bear, Energy in Cat)
     local powerBar = CreateFrame("StatusBar", "WildCatPowerBar", self)
     powerBar:SetSize(WildCatDB.barWidth, WildCatDB.powerHeight)
@@ -1590,18 +1623,58 @@ function WildCat:UpdateLayout()
     local fHeight = WildCatDB.frameHeight or 150
     self:SetSize(WildCatDB.barWidth, fHeight)
     self.comboFrame:SetSize(WildCatDB.barWidth, 24)
+    if self.lacerateFrame then
+        local segHeight = math.max(4, math.floor((WildCatDB.powerHeight or 10) * 0.5 + 0.5))
+        local totalW = WildCatDB.barWidth
+        local sep = 2
+        local availW = math.max(5, totalW - sep * 4)
+        local baseW = math.floor(availW / 5)
+        local rem = availW - baseW * 5
+
+        self.lacerateFrame:SetSize(totalW, segHeight)
+        local xOffset = 0
+        for idx = 1, 5 do
+            local seg = self.lacerateDots and self.lacerateDots[idx]
+            if seg then
+                local segW = baseW + ((idx <= rem) and 1 or 0)
+                seg:ClearAllPoints()
+                seg:SetSize(segW, segHeight)
+                seg:SetPoint("TOPLEFT", self.lacerateFrame, "TOPLEFT", xOffset, 0)
+                xOffset = xOffset + segW + sep
+            end
+        end
+    end
     self.powerBar:SetSize(WildCatDB.barWidth, WildCatDB.powerHeight)
 
     local isPreviewBear = self.previewForm and string.lower(self.previewForm) == "bear"
     local isCat = (self.currentForm == "CAT" or (self.isTestMode and not isPreviewBear))
+    self.powerBar:ClearAllPoints()
     if isCat then
         self.comboFrame:Show()
+        if self.lacerateFrame then
+            self.lacerateFrame:Hide()
+        end
         self.powerBar:SetPoint("TOP", self.comboFrame, "BOTTOM", 0, -2)
     else
         self.comboFrame:Hide()
-        self.powerBar:SetPoint("TOP", self, "TOP", 0, 0)
+        local hideUnlearned = (WildCatDB.hideUnlearned ~= false)
+        local showLacerateDots = self.lacerateFrame and (
+            self.isTestMode
+            or not hideUnlearned
+            or self:IsAbilityUnlocked({ id = "lacerate", name = "Lacerate" })
+        )
+        if showLacerateDots then
+            self.lacerateFrame:Show()
+            self.powerBar:SetPoint("TOP", self.lacerateFrame, "BOTTOM", 0, -2)
+        else
+            if self.lacerateFrame then
+                self.lacerateFrame:Hide()
+            end
+            self.powerBar:SetPoint("TOP", self, "TOP", 0, 0)
+        end
     end
 
+    self.barsContainer:ClearAllPoints()
     self.barsContainer:SetSize(WildCatDB.barWidth, fHeight)
     self.barsContainer:SetPoint("TOP", self.powerBar, "BOTTOM", 0, -WildCatDB.spacing)
 
@@ -1664,6 +1737,38 @@ function WildCat:UpdateComboPoints()
 end
 
 --------------------------------------------------------------------------------
+-- Lacerate Stack Segments Logic (Bear Form: 5 Grey Rectangles Turning Red Left-to-Right)
+--------------------------------------------------------------------------------
+
+function WildCat:UpdateLacerateDots()
+    if not self.lacerateDots then return end
+
+    local stacks = 0
+    if self.isTestMode then
+        stacks = 3 -- preview state
+    elseif self.currentForm == "BEAR" then
+        local duration, expirationTime, count = self:FindTargetDebuff("Lacerate")
+        if IsSafeNumber(duration) and IsSafeNumber(expirationTime) and expirationTime > GetTime() then
+            stacks = math.max(0, math.min(5, SafeNumber(count, 1)))
+        end
+    end
+
+    local pulse = (stacks == 5) and (0.5 + 0.5 * math.sin(GetTime() * 6)) or 0
+    for idx = 1, 5 do
+        local seg = self.lacerateDots[idx]
+        if seg and seg.fill then
+            if idx <= stacks then
+                -- Active Lacerate stack (Red, filling left to right; subtle bright pulse at 5 stacks)
+                seg.fill:SetVertexColor(0.92 + 0.08 * pulse, 0.16 + 0.14 * pulse, 0.16 + 0.06 * pulse, 1.0)
+            else
+                -- Inactive stack (Grey)
+                seg.fill:SetVertexColor(0.38, 0.38, 0.42, 0.85)
+            end
+        end
+    end
+end
+
+--------------------------------------------------------------------------------
 -- Power Bar Logic (Energy in Cat, Rage in Bear)
 --------------------------------------------------------------------------------
 
@@ -1673,32 +1778,77 @@ function WildCat:UpdatePowerBar()
     local powerType = isCat and ((Enum and Enum.PowerType and Enum.PowerType.Energy) or 3)
                             or  ((Enum and Enum.PowerType and Enum.PowerType.Rage) or 1)
 
-    local current, maxVal
     if self.isTestMode then
-        current = isCat and 85 or 60
-        maxVal = 100
+        local current = isCat and 85 or 60
+        self.powerBar:SetMinMaxValues(0, 100)
+        self.powerBar:SetValue(current)
+        if WildCatDB.showPowerText then
+            self.powerBar.text:SetText(tostring(current))
+            self.powerBar.text:Show()
+        else
+            self.powerBar.text:Hide()
+        end
     else
         local ok1, cur = pcall(UnitPower, "player", powerType)
-        current = (ok1 and IsSafeNumber(cur)) and cur or 0
-        local ok2, mx = pcall(UnitPowerMax, "player", powerType)
-        maxVal = (ok2 and IsSafeNumber(mx)) and mx or 100
-        if maxVal <= 0 then maxVal = 100 end
-    end
+        if not ok1 or cur == nil then
+            ok1, cur = pcall(UnitPower, "player")
+        end
 
-    self.powerBar:SetMinMaxValues(0, maxVal)
-    self.powerBar:SetValue(current)
+        local ok2, mx = pcall(UnitPowerMax, "player", powerType)
+        if not ok2 or mx == nil then
+            ok2, mx = pcall(UnitPowerMax, "player")
+        end
+
+        -- Pass values directly to StatusBar so C-side widgets handle WoW 12.0/16001 secret numbers natively
+        local maxToSet = 100
+        if ok2 and mx ~= nil then
+            if issecretvalue and issecretvalue(mx) then
+                maxToSet = mx
+            elseif IsSafeNumber(mx) then
+                maxToSet = mx
+            end
+        end
+
+        local curToSet = (ok1 and cur ~= nil) and cur or 0
+        local okMax = pcall(self.powerBar.SetMinMaxValues, self.powerBar, 0, maxToSet)
+        if not okMax then
+            pcall(self.powerBar.SetMinMaxValues, self.powerBar, 0, 100)
+        end
+        local okVal = pcall(self.powerBar.SetValue, self.powerBar, curToSet)
+        if not okVal then
+            self.powerBar:SetValue(0)
+        end
+
+        if WildCatDB.showPowerText then
+            if ok1 and cur ~= nil then
+                local isSecret = (issecretvalue and issecretvalue(cur)) or (canaccessvalue and not canaccessvalue(cur))
+                if not isSecret and type(cur) == "number" then
+                    self.powerBar.text:SetText(tostring(math.floor(cur + 0.5)))
+                else
+                    local okText = false
+                    if self.powerBar.text.SetFormattedText then
+                        okText = pcall(self.powerBar.text.SetFormattedText, self.powerBar.text, "%d", cur)
+                    end
+                    if not okText then
+                        okText = pcall(self.powerBar.text.SetText, self.powerBar.text, cur)
+                    end
+                    if not okText then
+                        self.powerBar.text:SetText("")
+                    end
+                end
+            else
+                self.powerBar.text:SetText("0")
+            end
+            self.powerBar.text:Show()
+        else
+            self.powerBar.text:Hide()
+        end
+    end
 
     if isCat then
         self.powerBar:SetStatusBarColor(1.0, 0.85, 0.10, 1.0) -- Energy Yellow
     else
         self.powerBar:SetStatusBarColor(0.85, 0.18, 0.18, 1.0) -- Rage Red
-    end
-
-    if WildCatDB.showPowerText then
-        self.powerBar.text:SetText(tostring(current))
-        self.powerBar.text:Show()
-    else
-        self.powerBar.text:Hide()
     end
 end
 
@@ -1908,6 +2058,7 @@ WildCat:SetScript("OnUpdate", function(self, elapsed)
 
         self:UpdateAlpha(false)
         self:UpdateComboPoints()
+        self:UpdateLacerateDots()
         self:UpdatePowerBar()
         self:UpdateBars()
     end
@@ -1934,6 +2085,7 @@ function WildCat:CheckFormChange(force)
         self:UpdateAlpha(true)
         self:UpdateLayout()
         self:UpdateComboPoints()
+        self:UpdateLacerateDots()
         self:UpdatePowerBar()
         self:UpdateBars()
     end
@@ -1967,6 +2119,7 @@ for _, optionalEvent in ipairs({
     "NAME_PLATE_UNIT_ADDED",
     "NAME_PLATE_UNIT_REMOVED",
     "PLAYER_FOCUS_CHANGED",
+    "UNIT_POWER_FREQUENT",
 }) do
     pcall(WildCat.RegisterEvent, WildCat, optionalEvent)
 end
@@ -1997,7 +2150,8 @@ WildCat:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5)
         or event == "ACTIVE_TALENT_GROUP_CHANGED"
         or event == "TRAIT_CONFIG_UPDATED" then
         local overrideLevel = (event == "PLAYER_LEVEL_UP") and tonumber(arg1) or nil
-        local isTalentChange = (event == "PLAYER_TALENT_UPDATE"
+        local isTalentChange = (event == "SPELLS_CHANGED"
+            or event == "PLAYER_TALENT_UPDATE"
             or event == "CHARACTER_POINTS_CHANGED"
             or event == "ACTIVE_TALENT_GROUP_CHANGED"
             or event == "TRAIT_CONFIG_UPDATED")
@@ -2086,19 +2240,21 @@ WildCat:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5)
         end
         if self.currentForm or self.isTestMode then
             self:UpdateComboPoints()
+            self:UpdateLacerateDots()
             self:UpdateBars()
         end
 
     elseif event == "UNIT_AURA" and arg1 == "target" then
         if self.currentForm or self.isTestMode then
+            self:UpdateLacerateDots()
             self:UpdateBars()
         end
 
-    elseif event == "UNIT_POWER_UPDATE" and arg1 == "player" then
+    elseif (event == "UNIT_POWER_UPDATE" or event == "UNIT_POWER_FREQUENT") and arg1 == "player" then
         if self.currentForm or self.isTestMode then
-            if arg2 == "COMBO_POINTS" then
+            if IsSafeString(arg2) and arg2 == "COMBO_POINTS" then
                 self:UpdateComboPoints()
-            elseif arg2 == "ENERGY" or arg2 == "RAGE" then
+            elseif not IsSafeString(arg2) or arg2 == "ENERGY" or arg2 == "RAGE" then
                 self:UpdatePowerBar()
             end
         end
@@ -2228,6 +2384,7 @@ WildCat:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5)
                         icon = WildCat:GetSpellIcon(debuffInfo.name),
                     })
                     if self.currentForm or self.isTestMode then
+                        self:UpdateLacerateDots()
                         self:UpdateBars()
                     end
                 end
@@ -2249,6 +2406,7 @@ function WildCat:SetUnlocked(unlocked)
         self.dragOverlay:Show()
         self:UpdateLayout()
         self:UpdateComboPoints()
+        self:UpdateLacerateDots()
         self:UpdatePowerBar()
         self:UpdateBars()
         DEFAULT_CHAT_FRAME:AddMessage("|cFFFF7D0AWildCat:|r Unlocked. Drag the frame to reposition. Type |cFFFFD100/wc lock|r when done.")

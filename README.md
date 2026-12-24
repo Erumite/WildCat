@@ -10,14 +10,14 @@
 - **Automatic Form Detection**: Automatically switches between **Cat Form** and **Bear Form / Dire Bear Form**.
 - **Clean Concealment**: Automatically hides when in humanoid form, Travel Form, Aquatic Form, Flight Form, or Moonkin Form.
 
-### 2. Combo Points Display (Cat Form)
-- **Symmetrical 5-Circle Layout (`..o..`)**: Two smaller circles on each side of a larger finisher circle in the center.
-- **Spec-Compliant Fill Sequence**: Fills from outside-in with the center circle crowning 5 Combo Points:
+### 2. Combo Points (Cat) & Lacerate Stack Dots (Bear)
+- **Cat Form — Symmetrical 5-Circle Layout (`..o..`)**: Two smaller circles on each side of a larger finisher circle in the center, filling outside-in with the center circle crowning 5 Combo Points:
   1. **1 CP**: Far Left
   2. **2 CP**: Far Right
   3. **3 CP**: 2nd Left
   4. **4 CP**: 2nd Right
   5. **5 CP**: Center Finisher (activates radiant crimson-gold pulse)
+- **Bear Form — 5 Lacerate Stack Segments**: Five grey segmented rectangles spanning the width of the Rage bar (~half its height) with dark separators that turn red from left to right with each stack of `Lacerate` (1–5) on your current target (automatically hidden when `Lacerate` is not yet unlocked).
 
 ### 3. Dedicated Power Bar
 - Compact, high-visibility status bar located directly below the combo points.

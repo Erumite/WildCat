@@ -26,7 +26,7 @@ WoW Forever runs on a modern Blizzard client architecture (Patch 12.0 / Midnight
 
 ### Combo Points & Power Bar
 - **Cat Form:** 5-circle symmetrical display (`..o..`: two small circles on each side of a larger center finisher circle) filling outside-in: Far Left (1), Far Right (2), 2nd Left (3), 2nd Right (4), Center Finisher (5, crimson-gold pulse), above a yellow **Energy** bar.
-- **Bear / Dire Bear Form:** No combo circles; displays a crimson **Rage** bar at the top.
+- **Bear / Dire Bear Form:** Displays 5 grey segmented Lacerate rectangles (total width matching the Rage bar, ~half its height, separated by 2px dark gaps) above the crimson **Rage** bar that turn red from left to right with each `Lacerate` stack (1–5) on the target (hidden automatically when `Lacerate` is not unlocked and `hideUnlearned` is enabled). Power bar values (`UnitPower`/`UnitPowerMax`) are passed directly to `StatusBar:SetValue` / `FontString:SetFormattedText` via `pcall` so WoW 12.0/16001 secret power numbers update natively on the C side.
 
 ### Tracked Bars & Categories
 - **DoTs (Red, counts down from target duration):**

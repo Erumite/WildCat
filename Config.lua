@@ -1,7 +1,7 @@
 --[[
     WildCat - Configuration Interface & Slash Commands
     Author: Eremite
-    Version: 1.0.1
+    Version: 1.0.2
 ]]
 
 -- Only load for Druids
@@ -200,6 +200,8 @@ powerTextCb:SetPoint("TOPLEFT", xSlider, "BOTTOMLEFT", -4, -14)
 
 local hideUnlearnedCb = createCheckbox("WildCatHideUnlearnedCb", configFrame, "Hide abilities not yet unlocked", true, function(checked)
     WildCatDB.hideUnlearned = checked
+    WildCat:UpdateLayout()
+    WildCat:UpdateLacerateDots()
     WildCat:UpdateBars()
 end)
 hideUnlearnedCb:SetPoint("LEFT", powerTextCb, "LEFT", 240, 0)
@@ -510,6 +512,8 @@ catTabBtn:SetScript("OnClick", function()
     updateTabStyles()
     if WildCat.isTestMode then
         WildCat:UpdateLayout()
+        WildCat:UpdateComboPoints()
+        WildCat:UpdateLacerateDots()
         WildCat:UpdatePowerBar()
         WildCat:UpdateBars()
     end
@@ -521,6 +525,8 @@ bearTabBtn:SetScript("OnClick", function()
     updateTabStyles()
     if WildCat.isTestMode then
         WildCat:UpdateLayout()
+        WildCat:UpdateComboPoints()
+        WildCat:UpdateLacerateDots()
         WildCat:UpdatePowerBar()
         WildCat:UpdateBars()
     end
